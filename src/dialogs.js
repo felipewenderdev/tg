@@ -251,6 +251,8 @@ const HELP = [
   ['Alt+R', 'Rename tab'],
   ['Alt+W', 'Close tab'],
   ['Alt+B', 'Show / hide sidebar'],
+  ['Alt+S', 'Split: two tabs side by side / stacked'],
+  ['Alt+O', 'Other pane of the split'],
   ['Alt+Shift+T', 'Pick a color theme'],
   ['Shift+PgUp / PgDn', 'Scroll tab history'],
   ['Mouse wheel', 'Scroll history (or pass to the app)'],
@@ -330,4 +332,70 @@ class ThemeDialog {
   }
 }
 
-module.exports = { NewTabDialog, PromptDialog, ConfirmDialog, HelpDialog, ThemeDialog };
+// ------------------------------------------------------------------ split
+/**
+ * Pick what goes next to the current tab: a new shell or an existing tab.
+ * items: [{ label, detail?, icon?, color?, value }] ; dir: 'v' (side by side) | 'h' (stacked)
+ */
+class SplitDialog {
+  constructor({ title = 'Split', target, items, dir = 'v', onSubmit, onCancel }) {
+    this.title = title;
+    this.target = target;
+    this.items = items;
+    this.dir = dir;
+    this.sel = 0;
+    this.offset = 0;
+    this.onSubmit = onSubmit;
+    this.onCancel = onCancel;
+  }
+  key(tok) {
+    const n = tok.name;
+    if (n === 'escape') { this.onCancel(); return; }
+    if (n === 'enter') { this.onSubmit(this.items[this.sel], this.dir); return; }
+    if (n === 'left' || n === 'right' || n === 'tab' || n === 'shift+tab' || n === ' ') {
+      this.dir = this.dir === 'v' ? 'h' : 'v';
+      return;
+    }
+    if (n === 'up') this.sel = (this.sel + this.items.length - 1) % this.items.length;
+    if (n === 'down') this.sel = (this.sel + 1) % this.items.length;
+    if (n === 'v') this.dir = 'v';
+    if (n === 'h') this.dir = 'h';
+  }
+  draw(c) {
+    const w = Math.min(66, c.w - 2);
+    const maxRows = Math.max(3, c.h - 12);
+    const rows = Math.min(this.items.length, maxRows);
+    const h = rows + 9;
+    const { x, y } = box(c, w, h, this.title);
+    const lx = x + 3;
+    // layout choice
+    let xx = c.text(lx, y + 2, 'Layout  ', S.label);
+    const opts = [['v', '◧ Side by side'], ['h', '⬒ Stacked']];
+    for (const [d, label] of opts) {
+      xx = c.text(xx, y + 2, ' ' + label + ' ', d === this.dir ? S.optSel : S.opt) + 1;
+    }
+    c.text(lx, y + 4, truncate('Open next to ' + this.target + ':', w - 6), S.label);
+    // list (scrolls to keep the selection visible)
+    if (this.sel < this.offset) this.offset = this.sel;
+    if (this.sel >= this.offset + rows) this.offset = this.sel - rows + 1;
+    for (let i = 0; i < rows; i++) {
+      const it = this.items[i + this.offset];
+      if (!it) break;
+      const yy = y + 5 + i;
+      const on = i + this.offset === this.sel;
+      const base = on ? S.optSel : S.bg;
+      if (on) c.fill(x + 2, yy, w - 4, 1, S.optSel);
+      let ix = c.text(lx, yy, on ? '▸ ' : '  ', base);
+      if (it.icon) ix = c.text(ix, yy, it.icon + ' ', sty({ bg: on ? T.dialogSel : T.dialogBg, fg: it.color || T.dialogFg, bold: true }));
+      ix = c.text(ix, yy, truncate(it.label, x + w - 4 - ix), base);
+      if (it.detail && ix + 4 < x + w - 4) {
+        const d = truncate(it.detail, x + w - 4 - ix - 2);
+        c.text(x + w - 3 - strWidth(d), yy, d, on ? S.optSel : S.hint);
+      }
+    }
+    hints(c, lx, y + h - 2, [['↑↓', 'choose'], ['←→', 'layout'], ['Enter', 'split'], ['Esc', 'cancel']], w - 6);
+    return null;
+  }
+}
+
+module.exports = { NewTabDialog, PromptDialog, ConfirmDialog, HelpDialog, ThemeDialog, SplitDialog };

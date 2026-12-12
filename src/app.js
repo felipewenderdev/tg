@@ -11,7 +11,7 @@ const agents = require('./agents');
 const config = require('./config');
 const T = require('./theme');
 const { sty, truncate, truncateLeft, strWidth } = require('./util');
-const { NewTabDialog, PromptDialog, ConfirmDialog, HelpDialog, ThemeDialog } = require('./dialogs');
+const { NewTabDialog, PromptDialog, ConfirmDialog, HelpDialog, ThemeDialog, SplitDialog } = require('./dialogs');
 const usage = require('./usage');
 const notify = require('./notify');
 
@@ -19,6 +19,9 @@ function debug(...a) {
   if (!process.env.TG_DEBUG) return;
   require('fs').appendFileSync(process.env.TG_DEBUG, a.map((x) => (x && x.stack) || String(x)).join(' ') + '\n');
 }
+
+// sidebar marks of the two panes of a split: side by side / stacked
+const SPLIT_MARK = { v: ['◧', '◨'], h: ['⬒', '⬓'] };
 
 const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
@@ -34,6 +37,8 @@ T.onThemeChange(() => Object.assign(S, {
   stripActive: sty({ fg: T.textBright }),
   stripPlus: sty({ bg: T.stripBg, fg: T.accent }),
   badge: sty({ bg: T.accent, fg: T.badgeFg, bold: true }),
+  badgeDim: sty({ bg: T.dialogBorder, fg: T.sidebarFg }),
+  divider: sty({ fg: T.dialogBorder }),
   sbName: sty({ bg: T.sidebarBg, fg: T.sidebarFg }),
   act: sty({ bg: T.activeBg, fg: T.textBright }),
   actName: sty({ bg: T.activeBg, fg: T.textBright }),
@@ -70,6 +75,8 @@ class App {
     this.state = config.loadState();
     this.themeName = T.applyTheme(opts.theme || this.cfg.theme);
     this.focused = true;   // is the TG window focused (focus events)
+    this.split = null;     // { tabs: [a, b], dir: 'v' | 'h', last } two tabs shown together
+    this.lastPanes = [];
     this.taskbar = null;   // last taskbar progress state written
     this.out = process.stdout;
     this.tabs = [];
@@ -125,6 +132,11 @@ class App {
     if (saved.length) {
       for (const t of saved) this.createTab({ shell: t.shell, cwd: t.cwd, folder: t.folder, name: t.name }, false);
       this.activate(this.tabs[0]);
+      const sp = this.state.lastSplit;
+      if (sp && this.tabs[sp.a] && this.tabs[sp.b] && sp.a !== sp.b) {
+        this.split = { tabs: [this.tabs[sp.a], this.tabs[sp.b]], dir: sp.dir === 'h' ? 'h' : 'v' };
+        this.activate(this.tabs[sp.a]);
+      }
     } else {
       this.createTab({
         shell: typeof this.opts.shell === 'string' ? this.opts.shell : this.cfg.shell,
@@ -157,6 +169,9 @@ class App {
     this.quitting = true;
     try {
       this.state.lastTabs = this.tabs.map((t) => t.serialize());
+      this.state.lastSplit = this.split
+        ? { a: this.tabs.indexOf(this.split.tabs[0]), b: this.tabs.indexOf(this.split.tabs[1]), dir: this.split.dir }
+        : null;
       config.saveState(this.state);
     } catch { /* ignore */ }
     // restore first: killing a pty can raise a console CTRL_C event
@@ -180,7 +195,8 @@ class App {
 
   onResize() {
     const L = this.layout();
-    for (const t of this.tabs) t.resize(L.termW, L.termH);
+    // panes of the split get their size from render()
+    for (const t of this.tabs) if (!(this.split && this.split.tabs.includes(t))) t.resize(L.termW, L.termH);
     this.prevRows = [];
     this.out.write('\x1b[2J');
     this.render();
@@ -190,7 +206,7 @@ class App {
   createTab(opts, activate = true) {
     const L = this.layout();
     const tab = new Tab({ ...opts, cols: L.termW, rows: L.termH }, {
-      onOutput: (t) => { if (t === this.active) this.scheduleRender(); },
+      onOutput: (t) => { if (this.isVisible(t)) this.scheduleRender(); },
       onUpdate: () => this.scheduleRender(),
       onBell: (t) => { if (t !== this.active) { t.unseen = true; this.scheduleRender(); } },
       onExit: () => this.scheduleRender(),
@@ -206,6 +222,7 @@ class App {
     if (prev && prev.term.modes.sendFocusMode) prev.write('\x1b[O');
     this.active = tab;
     tab.unseen = false;
+    if (this.split && this.split.tabs.includes(tab)) this.split.last = tab;
     if (tab.term.modes.sendFocusMode) tab.write('\x1b[I');
     this.prevRows = [];
     this.scheduleRender();
@@ -261,6 +278,7 @@ class App {
     const list = this.flatOrder();
     const idx = list.indexOf(tab);
     tab.dispose();
+    if (this.split && this.split.tabs.includes(tab)) { this.split = null; this.onResize(); }
     this.tabs = this.tabs.filter((t) => t !== tab);
     if (!this.tabs.length) { this.quit(); return; }
     if (this.active === tab) {
@@ -316,6 +334,103 @@ class App {
       onCancel: () => { this.dialog = null; this.scheduleRender(); },
     });
     this.scheduleRender();
+  }
+
+  // ------------------------------------------------------------------ split view
+  /** The split, when the active tab is one of its panes (otherwise it stays in the background). */
+  viewSplit() {
+    const sp = this.split;
+    return sp && sp.tabs.includes(this.active) ? sp : null;
+  }
+
+  isVisible(t) {
+    if (t === this.active) return true;
+    const sp = this.viewSplit();
+    return !!(sp && sp.tabs.includes(t));
+  }
+
+  /**
+   * Rectangles of the visible panes: { tab, x, y, w, h } for the terminal and
+   * { hx, hy, hw } for its header row.
+   */
+  panes(L) {
+    const t = this.active;
+    if (!t) return [];
+    const sp = this.viewSplit();
+    const full = { tab: t, x: L.termX, y: L.termY, w: L.termW, h: L.termH, hx: L.termX + 1, hy: 1, hw: L.W - 2 - L.termX };
+    if (!sp) return [full];
+    const [a, b] = sp.tabs;
+    if (sp.dir === 'v' && L.termW >= 24) {
+      const wa = Math.floor((L.termW - 1) / 2);
+      const xb = L.termX + wa + 1;
+      return [
+        { tab: a, x: L.termX, y: L.termY, w: wa, h: L.termH, hx: L.termX + 1, hy: 1, hw: wa - 2 },
+        { tab: b, x: xb, y: L.termY, w: L.termW - wa - 1, h: L.termH, hx: xb + 1, hy: 1, hw: L.W - 2 - xb },
+      ];
+    }
+    if (L.termH >= 7) {
+      const ha = Math.floor((L.termH - 1) / 2);
+      return [
+        { tab: a, x: L.termX, y: L.termY, w: L.termW, h: ha, hx: full.hx, hy: 1, hw: full.hw },
+        { tab: b, x: L.termX, y: L.termY + ha + 1, w: L.termW, h: L.termH - ha - 1, hx: full.hx, hy: L.termY + ha, hw: full.hw },
+      ];
+    }
+    return [full]; // window too small to split: show the focused pane only
+  }
+
+  /** Alt+S: choose a new shell or an open tab to show next to the current one. */
+  openSplit() {
+    const cur = this.active;
+    if (!cur) return;
+    const sp = this.viewSplit();
+    const items = [];
+    if (sp) items.push({ label: 'Unsplit (keep both tabs open)', icon: '▣', color: T.accent, value: { unsplit: true } });
+    const ws = cur.groupDir();
+    for (const sh of availableShells()) {
+      items.push({ label: 'New ' + sh.label, detail: path.basename(ws || '') || ws, icon: '+', color: T.green, value: { shell: sh.id } });
+    }
+    for (const t of this.flatOrder()) {
+      if (t === cur || (sp && sp.tabs.includes(t))) continue;
+      const ic = t.icon();
+      items.push({ label: t.displayName(), detail: path.basename(t.groupDir() || ''), icon: ic.icon, color: ic.color, value: { tab: t } });
+    }
+    this.dialog = new SplitDialog({
+      title: sp ? 'Split (replace the other pane)' : 'Split',
+      target: '"' + truncate(cur.displayName(), 30) + '"',
+      items,
+      dir: sp ? sp.dir : 'v',
+      onSubmit: (it, dir) => {
+        this.dialog = null;
+        const v = it.value;
+        if (v.unsplit) { this.unsplit(); return; }
+        const other = v.tab || this.createTab({ shell: v.shell, cwd: ws, folder: ws }, false);
+        this.splitWith(other, dir);
+      },
+      onCancel: () => { this.dialog = null; this.scheduleRender(); },
+    });
+    this.scheduleRender();
+  }
+
+  /** Shows `other` next to the active tab and focuses it. */
+  splitWith(other, dir = 'v') {
+    const a = this.active;
+    if (!a || !other || other === a) return;
+    this.split = { tabs: [a, other], dir, last: other };
+    this.prevRows = [];
+    this.onResize();
+    this.activate(other);
+  }
+
+  unsplit() {
+    if (!this.split) return;
+    this.split = null;
+    this.onResize();
+  }
+
+  focusOtherPane() {
+    const sp = this.viewSplit();
+    if (!sp) return;
+    this.activate(sp.tabs[0] === this.active ? sp.tabs[1] : sp.tabs[0]);
   }
 
   openThemePicker() {
@@ -381,6 +496,8 @@ class App {
       case 'alt+r': this.renameTab(); return;
       case 'alt+b': this.sidebarOpen = !this.sidebarOpen; this.onResize(); return;
       case 'alt+T': this.openThemePicker(); return;
+      case 'alt+s': this.openSplit(); return;
+      case 'alt+o': this.focusOtherPane(); return;
       case 'f1': this.showHelp(); return;
       case 'alt+up': case 'ctrl+pageup': this.cycle(-1); return;
       case 'alt+down': case 'ctrl+pagedown': this.cycle(1); return;
@@ -433,14 +550,20 @@ class App {
       if (hit) hit.action();
       return;
     }
-    if (m.y < L.termY || m.y >= L.termY + L.termH || m.x < L.termX) return;
-
-    // ---- terminal area
-    const t = this.active;
-    if (!t) return;
+    // ---- terminal area: which pane?
+    const press = !m.release && !motion && !wheel;
+    const pane = this.lastPanes.find((p) => m.x >= p.x && m.x < p.x + p.w && m.y >= p.y && m.y < p.y + p.h);
+    if (!pane) {
+      // a click on a pane's header focuses it
+      const hdr = this.lastPanes.find((p) => m.y === p.hy && m.x >= p.x && m.x < p.x + p.w);
+      if (hdr && press && hdr.tab !== this.active) this.activate(hdr.tab);
+      return;
+    }
+    const t = pane.tab;
+    if (press && t !== this.active) this.activate(t);
     const modes = t.term.modes;
-    const lx = m.x - L.termX + 1;
-    const ly = m.y - L.termY + 1;
+    const lx = m.x - pane.x + 1;
+    const ly = m.y - pane.y + 1;
     if (modes.mouseTrackingMode && modes.mouseTrackingMode !== 'none' && !t.exited) {
       if (motion && modes.mouseTrackingMode === 'vt200') return;
       if (m.release && modes.mouseTrackingMode === 'x10') return;
@@ -621,6 +744,27 @@ class App {
     }
 
     const lines = []; // { draw(y), action, tab }
+    const sp = this.split;
+    const shown = this.viewSplit();
+    if (sp) {
+      // ◫ Split  ✻ Claude │ $ bash   (click: show the split)
+      lines.push({
+        action: () => this.activate(sp.last && sp.tabs.includes(sp.last) ? sp.last : sp.tabs[0]),
+        draw: (y) => {
+          const st = shown ? S.sbGroupActive : S.sbGroup;
+          c.text(1, y, sp.dir === 'v' ? '◫' : '⊟', fg(shown ? T.accent : T.sidebarDim, T.sidebarBg, { bold: true }));
+          let x = c.text(3, y, 'Split', st) + 2;
+          const half = Math.max(4, Math.floor((w - x - 5) / 2));
+          sp.tabs.forEach((t, i) => {
+            if (i) x = c.text(x, y, sp.dir === 'v' ? ' │ ' : ' ─ ', S.sbDim);
+            const ic = t.icon();
+            x = c.text(x, y, ic.icon + ' ', fg(ic.color, T.sidebarBg, { bold: true }));
+            x = c.text(x, y, truncate(t.displayName(), half - 2), t === this.active ? S.sbGroupActive : S.sbName, w - 1 - x);
+          });
+        },
+      });
+      lines.push({ draw: () => {} });
+    }
     for (const g of this.ordered()) {
       const collapsed = this.collapsed.has(g.key);
       const label = path.basename(g.dir || '') || g.dir || '?';
@@ -659,6 +803,8 @@ class App {
             draw: (y) => {
               rowBase(y);
               const ic = t.icon();
+              const pi = sp ? sp.tabs.indexOf(t) : -1;
+              if (pi >= 0) c.text(2, y, SPLIT_MARK[sp.dir][pi], fg(shown ? T.accent : T.sidebarDim, bg));
               c.text(4, y, ic.icon, fg(ic.color, bg, { bold: true }));
               const nameSt = isActive ? S.actName : t.unseen || t.waiting ? fg(T.textBright, bg) : S.sbName;
               c.text(6, y, truncate(t.displayName(), w - 10), nameSt);
@@ -747,6 +893,8 @@ class App {
       const x0 = x;
       x = c.text(x, y, ' ', isActive ? S.stripActive : S.strip);
       x = c.text(x, y, ic.icon + ' ', fg(ic.color, bg, { bold: true }));
+      const pi = this.split ? this.split.tabs.indexOf(t) : -1;
+      if (pi >= 0) x = c.text(x, y, SPLIT_MARK[this.split.dir][pi] + ' ', fg(this.isVisible(t) ? T.accent : T.sidebarDim, bg));
       x = c.text(x, y, `${i + 1} `, isActive ? fg(T.sidebarDim) : S.strip);
       x = c.text(x, y, name, isActive ? S.stripActive : S.strip, end - x);
       if (status) x = c.text(x, y, ' ' + status[0], status[1], end - x);
@@ -759,22 +907,21 @@ class App {
     this.stripActions.push({ x0: px, x1: px + 3, action: () => this.newTabHere() });
   }
 
-  /** Row 1 of the right pane: [workspace] agent  model · effort  status ...... cwd */
-  drawPaneHeader(c, L) {
-    const y = 1;
-    const t = this.active;
-    if (!t) return;
-    const end = L.W - 1;
-    let x = L.termX + 1;
+  /** Header row of a pane: [workspace] agent  model · effort  status ...... cwd */
+  drawPaneHeader(c, p, focused) {
+    const y = p.hy;
+    const t = p.tab;
+    const end = p.hx + p.hw;
+    let x = p.hx;
     const ws = path.basename(t.groupDir() || '') || t.groupDir() || '';
-    x = c.text(x, y, ' ' + truncate(ws, 24) + ' ', S.badge);
+    x = c.text(x, y, ' ' + truncate(ws, Math.min(24, Math.max(4, p.hw - 6))) + ' ', focused ? S.badge : S.badgeDim, end - x);
     x += 2;
     if (t.agent) {
       x = c.text(x, y, t.agent.label.split(' ')[0].toLowerCase(), fg(t.agent.color, null, { bold: true }));
       x += 2;
       x = this.drawModel(c, x, y, t, null, Math.max(0, end - x));
     } else {
-      x = c.text(x, y, t.shellLabel || 'shell', fg(T.sidebarDim));
+      x = c.text(x, y, t.shellLabel || 'shell', fg(T.sidebarDim), Math.max(0, end - x));
     }
     let st = null;
     if (t.exited) st = ['✕ Exited', T.red];
@@ -782,7 +929,7 @@ class App {
     else if (t.busy) st = [SPINNER[this.frame % SPINNER.length] + ' Working', T.accent];
     else if (t.unseen) st = ['● Done', T.green];
     else if (t.agent) st = ['Idle', T.sidebarDim];
-    if (st && x + 4 < end) { x += 2; x = c.text(x, y, st[0], fg(st[1], null, { bold: t.waiting }), end - x); }
+    if (st && x + 6 < end) { x += 2; x = c.text(x, y, st[0], fg(st[1], null, { bold: t.waiting }), end - x); }
     // ~$0.42 · 45k ctx · 1.2M tok (Claude Code sessions)
     const u = this.cfg.showCost && t.usage;
     if (u && (u.cost > 0 || u.tokens > 0)) {
@@ -793,7 +940,7 @@ class App {
       // keep the cwd visible: drop parts from the right until it fits
       const cwdRoom = 12;
       while (parts.length && x + 2 + strWidth(parts.join(' · ')) > end - cwdRoom) parts.pop();
-      if (parts.length) { x += 2; x = c.text(x, y, parts.join(' · '), fg(T.sidebarDim)); }
+      if (parts.length) { x += 2; x = c.text(x, y, parts.join(' · '), fg(T.sidebarDim), end - x); }
     }
     const right = t.scroll ? `↑ ${t.scroll} lines` : homeShort(t.groupDir());
     const room = end - x - 3;
@@ -803,15 +950,16 @@ class App {
     }
   }
 
-  drawTerm(c, L, t) {
+  drawTerm(c, p) {
+    const t = p.tab;
     if (!t) return null;
     const term = t.term;
     const buf = term.buffer.active;
     if (t.scroll > buf.baseY) t.scroll = buf.baseY;
     const top = buf.baseY - t.scroll;
     const cell = buf.getNullCell();
-    const cols = Math.min(L.termW, term.cols);
-    const rows = Math.min(L.termH, term.rows);
+    const cols = Math.min(p.w, term.cols);
+    const rows = Math.min(p.h, term.rows);
     const cache = this.cellStyleCache || (this.cellStyleCache = new Map());
     for (let y = 0; y < rows; y++) {
       const line = buf.getLine(top + y);
@@ -830,14 +978,14 @@ class App {
           if (cache.size > 4096) cache.clear();
           cache.set(key, st);
         }
-        c.put(L.termX + x, L.termY + y, ch, st, w);
+        c.put(p.x + x, p.y + y, ch, st, w);
       }
     }
 
     if (t.exited) {
-      const y = L.termY + L.termH - 1;
-      c.fill(L.termX, y, L.termW, 1, S.banner);
-      let x = c.text(L.termX + 1, y, t.error ? 'Failed to start' : `Process exited (code ${t.exitCode})`, S.banner);
+      const y = p.y + p.h - 1;
+      c.fill(p.x, y, p.w, 1, S.banner);
+      let x = c.text(p.x + 1, y, t.error ? 'Failed to start' : `Process exited (code ${t.exitCode})`, S.banner);
       x = c.text(x, y, '   ', S.banner);
       x = c.text(x, y, 'Enter', S.bannerKey);
       x = c.text(x, y, ' restart   ', S.banner);
@@ -852,7 +1000,7 @@ class App {
     const cx = Math.min(buf.cursorX, cols - 1);
     const cy = buf.cursorY;
     if (cy < 0 || cy >= rows) return null;
-    return { x: L.termX + cx, y: L.termY + cy };
+    return { x: p.x + cx, y: p.y + cy };
   }
 
   render() {
@@ -867,12 +1015,29 @@ class App {
     this.syncWait = 0;
 
     const L = this.layout();
-    if (t && (t.cols !== L.termW || t.rows !== L.termH)) t.resize(L.termW, L.termH);
+    const panes = this.panes(L);
+    this.lastPanes = panes;
+    for (const p of panes) if (p.tab.cols !== p.w || p.tab.rows !== p.h) p.tab.resize(p.w, p.h);
     const c = new Canvas(L.W, L.H);
     if (L.sbW) this.drawSidebar(c, L); else this.rowActions = [];
     this.drawTabStrip(c, L);
-    this.drawPaneHeader(c, L);
-    let cursor = this.drawTerm(c, L, t);
+    let cursor = null;
+    const split = panes.length > 1;
+    if (split) {
+      const [a, b] = panes;
+      if (b.x > a.x) {
+        // side by side: a vertical line between the panes
+        for (let y = 1; y < L.H; y++) c.text(b.x - 1, y, '│', S.divider);
+      } else {
+        c.fill(L.termX, b.hy, L.termW, 1, S.strip); // stacked: the lower pane's header is the divider
+      }
+    }
+    for (const p of panes) {
+      const focused = p.tab === t;
+      this.drawPaneHeader(c, p, focused || !split);
+      const cur = this.drawTerm(c, p);
+      if (focused) cursor = cur;
+    }
     if (this.dialog) cursor = this.dialog.draw(c) || null;
 
     let out = '\x1b[?2026h\x1b[?25l';

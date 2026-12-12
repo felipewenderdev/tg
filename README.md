@@ -9,6 +9,7 @@ whichever AI you like (`claude`, `codex`, `gemini`, `copilot`…) and TG works o
 what is running in each tab:
 
 - **Workspaces**: the sidebar is a tree of project folders, with the agents working in each one underneath. Collapse a workspace with a click.
+- **Split view**: two tabs at once, side by side or stacked (two Claudes, or Claude + Git Bash…). `Alt+S` picks a new shell or an open tab; the sidebar shows the split and marks its panes with ◧ ◨ (or ⬒ ⬓).
 - **Numbered tab strip** with the tabs of the current workspace, and a header showing the workspace, agent, model and status.
 - **Agent icon per tab**: ✻ Claude Code, ⬡ Codex, ✦ Gemini, ◉ Copilot, ⬢ Cursor Agent, ◧ OpenCode, ✧ Qwen Code, ϟ Amp, ◆ Aider, ◭ Goose. Plain shells get their own icon.
 - **Model and effort** of each agent (for example *Opus 5.5 · low* or *gpt-5-codex · high*).
@@ -65,6 +66,8 @@ tg --help
 | `Alt+Shift+↑/↓` | Move tab |
 | `Alt+R` | Rename tab |
 | `Alt+W` | Close tab |
+| `Alt+S` | Split: open a new shell or another tab next to this one (←→ side by side / stacked, or unsplit) |
+| `Alt+O` | Focus the other pane of the split (or click it) |
 | `Alt+B` | Toggle sidebar |
 | `Alt+Shift+T` | Pick a color theme (live preview) |
 | `Shift+PgUp/PgDn`, mouse wheel | Scrollback |
