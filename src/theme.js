@@ -8,6 +8,7 @@ const theme = {
   sidebarDim: '#55556a',
   groupFg: '#5f5f78',
   activeBg: '#1d1d2a',
+  stripBg: '#111117',
   accent: '#d97757', // Claude-ish coral
   green: '#7fd88f',
   yellow: '#e5c07b',

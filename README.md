@@ -8,7 +8,8 @@ several terminals at once, IDE style. Every tab is a normal shell, so you start
 whichever AI you like (`claude`, `codex`, `gemini`, `copilot`…) and TG works out
 what is running in each tab:
 
-- **Clean sidebar with tabs**, grouped by project folder. Switch with a click or a shortcut. No extra bars: the terminal gets the whole height.
+- **Workspaces**: the sidebar is a tree of project folders, with the agents working in each one underneath. Collapse a workspace with a click.
+- **Numbered tab strip** with the tabs of the current workspace, and a header showing the workspace, agent, model and status.
 - **Agent icon per tab**: ✻ Claude Code, ⬡ Codex, ✦ Gemini, ◉ Copilot, ⬢ Cursor Agent, ◧ OpenCode, ✧ Qwen Code, ϟ Amp, ◆ Aider, ◭ Goose. Plain shells get their own icon.
 - **Model and effort** of each agent (for example *Opus 5.5 · low* or *gpt-5-codex · high*).
 - **Status**: ⠹ working, ● done (finished while you were in another tab). Idle tabs stay quiet.
@@ -53,7 +54,8 @@ tg --help
 
 | Shortcut | Action |
 | --- | --- |
-| `Alt+N` | New tab |
+| `Alt+N` | New tab in the current workspace |
+| `Alt+Shift+N` | New workspace (pick a folder) |
 | `Alt+↑` / `Alt+↓` (or `Ctrl+PgUp/PgDn`) | Previous / next tab |
 | `Alt+1` … `Alt+9` | Jump to tab N |
 | `Alt+Shift+↑/↓` | Move tab |

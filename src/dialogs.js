@@ -105,15 +105,16 @@ function completeDir(value) {
 
 // ------------------------------------------------------------------ new tab
 class NewTabDialog {
-  /** shells: [{ id, label }] ; init: { shell, cwd } */
-  constructor({ shells, init, onSubmit, onCancel }) {
+  /** shells: [{ id, label }] ; init: { shell, cwd } ; focus: 'shell' | 'cwd' */
+  constructor({ shells, init, onSubmit, onCancel, title = 'New tab', focus = 'shell' }) {
     this.shells = shells;
+    this.title = title;
     this.onSubmit = onSubmit;
     this.onCancel = onCancel;
     this.shell = Math.max(0, shells.findIndex((s) => s.id === init.shell));
     this.cwd = new TextField(init.cwd || process.cwd());
     this.name = new TextField('', '(automatic)');
-    this.focus = 0;
+    this.focus = focus === 'cwd' ? 1 : 0;
     this.error = null;
   }
 
@@ -154,7 +155,7 @@ class NewTabDialog {
   draw(c) {
     const w = Math.min(76, c.w - 2);
     const h = 13 + (this.error ? 1 : 0);
-    const { x, y } = box(c, w, h, 'New tab');
+    const { x, y } = box(c, w, h, this.title);
     const lx = x + 3;
     const vx = x + 12;
     const vw = w - 15;
@@ -240,7 +241,8 @@ class ConfirmDialog {
 
 // ------------------------------------------------------------------ help
 const HELP = [
-  ['Alt+N', 'New tab'],
+  ['Alt+N', 'New tab in this workspace'],
+  ['Alt+Shift+N', 'New workspace (pick a folder)'],
   ['Alt+↑ / Alt+↓', 'Previous / next tab'],
   ['Ctrl+PgUp / PgDn', 'Previous / next tab'],
   ['Alt+1 … Alt+9', 'Jump to tab N'],
@@ -251,7 +253,7 @@ const HELP = [
   ['Shift+PgUp / PgDn', 'Scroll tab history'],
   ['Mouse wheel', 'Scroll history (or pass to the app)'],
   ['Shift+drag', 'Select text (native selection)'],
-  ['Click sidebar', 'Switch tab / collapse group'],
+  ['Click sidebar', 'Switch tab / collapse workspace'],
   ['F1', 'This help'],
   ['Alt+Q', 'Quit TG'],
 ];

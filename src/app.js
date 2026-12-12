@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('path');
+const os = require('os');
 const Canvas = require('./canvas');
 const { InputParser } = require('./input');
 const { Tab, availableShells } = require('./tab');
@@ -9,7 +10,7 @@ const claude = require('./claude');
 const agents = require('./agents');
 const config = require('./config');
 const T = require('./theme');
-const { sty, truncate, strWidth } = require('./util');
+const { sty, truncate, truncateLeft, strWidth } = require('./util');
 const { NewTabDialog, PromptDialog, ConfirmDialog, HelpDialog } = require('./dialogs');
 
 function debug(...a) {
@@ -24,7 +25,12 @@ const S = {
   sb: sty({ bg: T.sidebarBg, fg: T.sidebarFg }),
   sbDim: sty({ bg: T.sidebarBg, fg: T.sidebarDim }),
   sbBrand: sty({ bg: T.sidebarBg, fg: T.accent, bold: true }),
-  sbGroup: sty({ bg: T.sidebarBg, fg: T.groupFg }),
+  sbGroup: sty({ bg: T.sidebarBg, fg: T.sidebarFg }),
+  sbGroupActive: sty({ bg: T.sidebarBg, fg: '#ffffff', bold: true }),
+  strip: sty({ bg: T.stripBg, fg: T.sidebarDim }),
+  stripActive: sty({ fg: '#ffffff' }),
+  stripPlus: sty({ bg: T.stripBg, fg: T.accent }),
+  badge: sty({ bg: T.accent, fg: '#1a1110', bold: true }),
   sbName: sty({ bg: T.sidebarBg, fg: T.sidebarFg }),
   act: sty({ bg: T.activeBg, fg: '#ffffff' }),
   actName: sty({ bg: T.activeBg, fg: '#ffffff' }),
@@ -36,6 +42,12 @@ const S = {
 };
 
 function fg(color, bg, extra = {}) { return sty({ fg: color, bg, ...extra }); }
+
+function homeShort(p) {
+  const h = os.homedir();
+  if (p && p.toLowerCase().startsWith(h.toLowerCase())) return '~' + p.slice(h.length);
+  return p || '';
+}
 
 /** "claude-opus-5-5" -> "Opus 5.5"; other agents' model ids are shown as-is. */
 function modelLabel(agentId, model) {
@@ -105,7 +117,7 @@ class App {
     // initial tabs
     const saved = this.opts.restore ? (this.state.lastTabs || []) : [];
     if (saved.length) {
-      for (const t of saved) this.createTab({ shell: t.shell, cwd: t.cwd, name: t.name }, false);
+      for (const t of saved) this.createTab({ shell: t.shell, cwd: t.cwd, folder: t.folder, name: t.name }, false);
       this.activate(this.tabs[0]);
     } else {
       this.createTab({
@@ -156,7 +168,7 @@ class App {
     if (W - sbW < 20) sbW = 0;
     // one blank column between the sidebar and the terminal
     const termX = sbW ? sbW + 1 : 0;
-    return { W, H, sbW, termX, termY: 0, termW: W - termX, termH: H };
+    return { W, H, sbW, termX, termY: 2, termW: W - termX, termH: H - 2 };
   }
 
   onResize() {
@@ -252,17 +264,28 @@ class App {
     this.scheduleRender();
   }
 
-  openNewTab() {
-    const shells = availableShells();
-    const cwd = (this.active && this.active.groupDir()) || process.cwd();
+  defaultShell() {
+    return this.state.lastShell || this.cfg.shell || (this.active && this.active.shell) || null;
+  }
+
+  /** New tab in the current workspace, right away (no dialog). */
+  newTabHere(folder) {
+    const dir = folder || (this.active && this.active.groupDir()) || process.cwd();
+    this.createTab({ shell: this.defaultShell(), cwd: dir, folder: dir });
+  }
+
+  /** New workspace: pick a folder (and shell / name) for its first tab. */
+  openNewWorkspace() {
     this.dialog = new NewTabDialog({
-      shells,
-      init: { shell: this.state.lastShell || this.cfg.shell || (this.active && this.active.shell), cwd },
+      title: 'New workspace',
+      focus: 'cwd',
+      shells: availableShells(),
+      init: { shell: this.defaultShell(), cwd: (this.active && this.active.groupDir()) || process.cwd() },
       onSubmit: (o) => {
         this.dialog = null;
         this.state.lastShell = o.shell;
         config.saveState(this.state);
-        this.createTab(o);
+        this.createTab({ ...o, folder: o.cwd });
       },
       onCancel: () => { this.dialog = null; this.scheduleRender(); },
     });
@@ -327,7 +350,8 @@ class App {
 
     const n = tok.name;
     switch (n) {
-      case 'alt+n': this.openNewTab(); return;
+      case 'alt+n': this.newTabHere(); return;
+      case 'alt+N': this.openNewWorkspace(); return;
       case 'alt+w': this.closeTab(t); return;
       case 'alt+q': this.askQuit(); return;
       case 'alt+r': this.renameTab(); return;
@@ -375,6 +399,13 @@ class App {
       if (m.release || motion || button !== 0) return;
       const action = this.rowActions[m.y];
       if (action) action();
+      return;
+    }
+    if (m.y === 0 && m.x >= L.termX) {
+      if (wheel) { this.cycle(m.b & 1 ? 1 : -1); return; }
+      if (m.release || motion || button !== 0) return;
+      const hit = (this.stripActions || []).find((s2) => m.x >= s2.x0 && m.x < s2.x1);
+      if (hit) hit.action();
       return;
     }
     if (m.y < L.termY || m.y >= L.termY + L.termH || m.x < L.termX) return;
@@ -502,68 +533,67 @@ class App {
 
     // brand
     c.text(2, 1, 'tg', S.sbBrand);
-    const working = this.tabs.filter((t) => t.busy).length;
-    if (working) {
-      const s = `${SPINNER[this.frame % SPINNER.length]} ${working}`;
-      c.text(w - 2 - strWidth(s), 1, s, fg(T.accent, T.sidebarBg));
-    }
+    c.text(5, 1, 'workspaces', S.sbDim);
 
     const lines = []; // { draw(y), action, tab }
-    const groups = this.ordered();
-    for (const g of groups) {
+    for (const g of this.ordered()) {
       const collapsed = this.collapsed.has(g.key);
-      const label = (path.basename(g.dir || '') || g.dir || '?').toUpperCase();
+      const label = path.basename(g.dir || '') || g.dir || '?';
+      const hasActive = g.tabs.includes(this.active);
+      const busy = g.tabs.filter((t) => t.busy).length;
+      // workspace header: ▾ 📁 name ............ 3
       lines.push({
         action: () => {
           if (collapsed) this.collapsed.delete(g.key); else this.collapsed.add(g.key);
           this.scheduleRender();
         },
         draw: (y) => {
-          const right = collapsed ? `+${g.tabs.length}` : '';
-          c.text(2, y, truncate(label, w - 4 - strWidth(right)), S.sbGroup);
-          if (right) c.text(w - 2 - strWidth(right), y, right, S.sbDim);
+          c.text(1, y, collapsed ? '▸' : '▾', S.sbDim);
+          c.text(3, y, '📁', S.sb, 2);
+          const right = busy ? `${SPINNER[this.frame % SPINNER.length]} ${g.tabs.length}` : String(g.tabs.length);
+          c.text(6, y, truncate(label, w - 9 - strWidth(right)), hasActive ? S.sbGroupActive : S.sbGroup);
+          c.text(w - 2 - strWidth(right), y, right, busy ? fg(T.accent, T.sidebarBg) : S.sbDim);
         },
       });
-      if (collapsed) { lines.push({ draw: () => {} }); continue; }
-
-      for (const t of g.tabs) {
-        const isActive = t === this.active;
-        const bg = isActive ? T.activeBg : T.sidebarBg;
-        const activate = () => this.activate(t);
-        const rowBase = (y) => {
-          c.fill(1, y, w - 2, 1, isActive ? S.act : S.sb);
-          if (isActive) c.text(1, y, '▎', S.actBar);
-        };
-        lines.push({
-          tab: t,
-          action: activate,
-          draw: (y) => {
-            rowBase(y);
-            const ic = t.icon();
-            c.text(3, y, ic.icon, fg(ic.color, bg));
-            const status = this.statusIcon(t, bg);
-            const nameSt = isActive ? S.actName : t.unseen ? fg('#ffffff', bg) : S.sbName;
-            c.text(5, y, truncate(t.displayName(), w - 9), nameSt);
-            if (status) c.text(w - 4, y, status[0], status[1]);
-          },
-        });
-        if (t.agent) {
+      if (!collapsed) {
+        for (const t of g.tabs) {
+          const isActive = t === this.active;
+          const bg = isActive ? T.activeBg : T.sidebarBg;
+          const activate = () => this.activate(t);
+          const rowBase = (y) => {
+            c.fill(0, y, w, 1, isActive ? S.act : S.sb);
+            if (isActive) c.text(0, y, '▎', S.actBar);
+          };
+          // agent / shell icon + name ............ status
           lines.push({
             tab: t,
             action: activate,
             draw: (y) => {
               rowBase(y);
-              this.drawModel(c, 5, y, t, bg, w - 8);
+              const ic = t.icon();
+              c.text(4, y, ic.icon, fg(ic.color, bg, { bold: true }));
+              const nameSt = isActive ? S.actName : t.unseen ? fg('#ffffff', bg) : S.sbName;
+              c.text(6, y, truncate(t.displayName(), w - 10), nameSt);
+              const status = this.statusIcon(t, bg);
+              if (status) c.text(w - 3, y, status[0], status[1]);
             },
           });
+          // model · effort (agents only)
+          if (t.agent) {
+            lines.push({
+              tab: t,
+              action: activate,
+              draw: (y) => { rowBase(y); this.drawModel(c, 6, y, t, bg, w - 8); },
+            });
+          }
         }
-        lines.push({ draw: () => {} });
       }
+      lines.push({ draw: () => {} });
     }
 
     // list area, keeping the active tab visible
     const top = 3;
-    const avail = h - top - 3; // bottom: "+ New tab" and help
+    const avail = h - top - 4; // bottom: "+ New workspace" and the status line
     let offset = 0;
     let ai = -1;
     lines.forEach((l, i) => { if (l.tab === this.active) ai = i; });
@@ -574,23 +604,87 @@ class App {
       line.draw(top + i);
       if (line.action) this.rowActions[top + i] = line.action;
     }
-    if (offset > 0) c.text(w - 3, top, '↑', S.sbDim);
-    if (lines.length - offset > avail) c.text(w - 3, top + avail - 1, '↓', S.sbDim);
+    if (offset > 0) c.text(w - 2, top, '↑', S.sbDim);
+    if (lines.length - offset > avail) c.text(w - 2, top + avail - 1, '↓', S.sbDim);
 
+    // bottom: new workspace + agents summary
     const by = h - 3;
-    c.text(2, by, '+ New tab', S.newTab);
-    c.text(w - 2 - 5, by, 'alt+n', S.sbDim);
-    this.rowActions[by] = () => this.openNewTab();
-    c.text(2, h - 2, 'Shortcuts', S.sbDim);
-    c.text(w - 2 - 2, h - 2, 'F1', S.sbDim);
-    this.rowActions[h - 2] = () => this.showHelp();
+    c.text(2, by, '+ New workspace', S.newTab);
+    if (w >= 32) c.text(w - 2 - 11, by, 'alt+shift+n', S.sbDim);
+    this.rowActions[by] = () => this.openNewWorkspace();
+
+    const sy = h - 2;
+    const nAgents = this.tabs.filter((t) => t.agent).length;
+    const working = this.tabs.filter((t) => t.busy).length;
+    let x = c.text(2, sy, `${nAgents} agent${nAgents === 1 ? '' : 's'}`, S.sbDim);
+    x = c.text(x, sy, ' · ', S.sbDim);
+    c.text(x, sy, `${working} working`, working ? fg(T.accent, T.sidebarBg) : S.sbDim);
+    c.text(w - 4, sy, 'F1', S.sbDim);
+    this.rowActions[sy] = () => this.showHelp();
   }
 
-  /** Small overlay in the top-right corner of the terminal while scrolled back. */
-  drawScrollHint(c, L, t) {
-    if (!t || !t.scroll) return;
-    const s = ` ↑ ${t.scroll} lines · type to return `;
-    c.text(L.W - strWidth(s) - 1, L.termY, s, sty({ fg: '#13131a', bg: T.yellow }));
+  /** Row 0 of the right pane: the tabs of the current workspace, numbered. */
+  drawTabStrip(c, L) {
+    const y = 0;
+    c.fill(L.termX - (L.sbW ? 1 : 0), y, L.termW + (L.sbW ? 1 : 0), 1, S.strip);
+    this.stripActions = [];
+    const t0 = this.active;
+    if (!t0) return;
+    const group = this.ordered().find((g) => g.tabs.includes(t0));
+    const tabs = group ? group.tabs : [t0];
+    const end = L.W - 4;
+    let x = L.termX;
+    tabs.forEach((t, i) => {
+      if (x >= end) return;
+      const isActive = t === t0;
+      const bg = isActive ? null : T.stripBg;
+      const ic = t.icon();
+      const name = truncate(t.displayName(), 18);
+      const status = this.statusIcon(t, bg);
+      const x0 = x;
+      x = c.text(x, y, ' ', isActive ? S.stripActive : S.strip);
+      x = c.text(x, y, ic.icon + ' ', fg(ic.color, bg, { bold: true }));
+      x = c.text(x, y, `${i + 1} `, isActive ? fg(T.sidebarDim) : S.strip);
+      x = c.text(x, y, name, isActive ? S.stripActive : S.strip, end - x);
+      if (status) x = c.text(x, y, ' ' + status[0], status[1], end - x);
+      x = c.text(x, y, ' ', isActive ? S.stripActive : S.strip, end - x);
+      this.stripActions.push({ x0, x1: x, action: () => this.activate(t) });
+      x += 1;
+    });
+    const px = Math.min(x, L.W - 3);
+    c.text(px, y, ' + ', S.stripPlus);
+    this.stripActions.push({ x0: px, x1: px + 3, action: () => this.newTabHere() });
+  }
+
+  /** Row 1 of the right pane: [workspace] agent  model · effort  status ...... cwd */
+  drawPaneHeader(c, L) {
+    const y = 1;
+    const t = this.active;
+    if (!t) return;
+    const end = L.W - 1;
+    let x = L.termX + 1;
+    const ws = path.basename(t.groupDir() || '') || t.groupDir() || '';
+    x = c.text(x, y, ' ' + truncate(ws, 24) + ' ', S.badge);
+    x += 2;
+    if (t.agent) {
+      x = c.text(x, y, t.agent.label.split(' ')[0].toLowerCase(), fg(t.agent.color, null, { bold: true }));
+      x += 2;
+      x = this.drawModel(c, x, y, t, null, Math.max(0, end - x));
+    } else {
+      x = c.text(x, y, t.shellLabel || 'shell', fg(T.sidebarDim));
+    }
+    let st = null;
+    if (t.exited) st = ['✕ Exited', T.red];
+    else if (t.busy) st = [SPINNER[this.frame % SPINNER.length] + ' Working', T.accent];
+    else if (t.unseen) st = ['● Done', T.yellow];
+    else if (t.agent) st = ['Idle', T.sidebarDim];
+    if (st && x + 4 < end) { x += 2; x = c.text(x, y, st[0], fg(st[1]), end - x); }
+    const right = t.scroll ? `↑ ${t.scroll} lines` : homeShort(t.groupDir());
+    const room = end - x - 3;
+    if (room > 8) {
+      const r = t.scroll ? right : truncateLeft(right, room);
+      c.text(end - strWidth(r), y, r, t.scroll ? fg(T.yellow) : fg(T.sidebarDim));
+    }
   }
 
   drawTerm(c, L, t) {
@@ -660,8 +754,9 @@ class App {
     if (t && (t.cols !== L.termW || t.rows !== L.termH)) t.resize(L.termW, L.termH);
     const c = new Canvas(L.W, L.H);
     if (L.sbW) this.drawSidebar(c, L); else this.rowActions = [];
+    this.drawTabStrip(c, L);
+    this.drawPaneHeader(c, L);
     let cursor = this.drawTerm(c, L, t);
-    this.drawScrollHint(c, L, t);
     if (this.dialog) cursor = this.dialog.draw(c) || null;
 
     let out = '\x1b[?2026h\x1b[?25l';

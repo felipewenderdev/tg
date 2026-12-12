@@ -38,11 +38,12 @@ function childEnv() {
 const BUSY_RE = /esc to (interrupt|cancel)|\(esc to |press esc to stop|ctrl\+c to (interrupt|cancel)/i;
 
 class Tab {
-  /** opts: { shell?, cwd, name?, cols, rows } */
+  /** opts: { shell?, cwd, folder?, name?, cols, rows } */
   constructor(opts, events) {
     this.id = nextId++;
     this.shell = opts.shell || null;
     this.cwd = opts.cwd;
+    this.folder = opts.folder || opts.cwd; // workspace this tab belongs to
     this.customName = opts.name || null;
     this.events = events; // { onOutput, onUpdate, onBell, onExit }
 
@@ -197,7 +198,7 @@ class Tab {
   }
 
   groupDir() {
-    return (this.claude && this.claude.cwd) || this.cwd;
+    return this.folder;
   }
 
   // ---------------------------------------------------------------- screen scraping
@@ -275,7 +276,7 @@ class Tab {
   }
 
   serialize() {
-    return { shell: this.shell, cwd: this.cwd, name: this.customName };
+    return { shell: this.shell, cwd: this.cwd, folder: this.folder, name: this.customName };
   }
 }
 
