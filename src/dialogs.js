@@ -1,0 +1,287 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const T = require('./theme');
+const { sty, truncate, truncateLeft, strWidth } = require('./util');
+const { AGENTS } = require('./agents');
+
+const S = {
+  bg: sty({ bg: T.dialogBg, fg: T.dialogFg }),
+  border: sty({ bg: T.dialogBg, fg: T.dialogBorder }),
+  title: sty({ bg: T.dialogBg, fg: T.dialogFg }),
+  label: sty({ bg: T.dialogBg, fg: T.sidebarDim }),
+  labelFocus: sty({ bg: T.dialogBg, fg: T.accent, bold: true }),
+  opt: sty({ bg: T.dialogBg, fg: T.sidebarDim }),
+  optSel: sty({ bg: T.dialogSel, fg: '#ffffff', bold: true }),
+  optSelBlur: sty({ bg: T.dialogBg, fg: T.dialogFg, bold: true, underline: true }),
+  input: sty({ bg: '#262636', fg: '#ffffff' }),
+  inputDim: sty({ bg: '#262636', fg: T.sidebarDim, italic: true }),
+  hint: sty({ bg: T.dialogBg, fg: T.sidebarDim }),
+  key: sty({ bg: T.dialogBg, fg: T.yellow }),
+  error: sty({ bg: T.dialogBg, fg: T.red }),
+};
+
+function box(c, w, h, title) {
+  const x = Math.max(0, Math.floor((c.w - w) / 2));
+  const y = Math.max(0, Math.floor((c.h - h) / 2));
+  c.fill(x, y, w, h, S.bg);
+  c.text(x, y, '╭' + '─'.repeat(w - 2) + '╮', S.border);
+  for (let i = 1; i < h - 1; i++) {
+    c.text(x, y + i, '│', S.border);
+    c.text(x + w - 1, y + i, '│', S.border);
+  }
+  c.text(x, y + h - 1, '╰' + '─'.repeat(w - 2) + '╯', S.border);
+  if (title) c.text(x + 2, y, ' ' + title + ' ', S.title);
+  return { x, y };
+}
+
+/** Draws "key desc  key desc" hints. */
+function hints(c, x, y, list, maxW) {
+  const end = x + maxW;
+  for (const [k, d] of list) {
+    if (x + strWidth(k) + strWidth(d) + 1 > end) break;
+    x = c.text(x, y, k, S.key);
+    x = c.text(x, y, ' ' + d + '  ', S.hint);
+  }
+}
+
+function isPrintable(tok) {
+  return tok.type === 'key' && tok.raw.length >= 1 && tok.raw[0] !== '\x1b' && tok.raw.charCodeAt(0) >= 32 && tok.raw !== '\x7f';
+}
+
+// ------------------------------------------------------------------ text field
+class TextField {
+  constructor(value = '', placeholder = '') { this.value = value; this.placeholder = placeholder; }
+  key(tok) {
+    if (tok.type === 'paste') { this.value += tok.text.replace(/[\r\n]+/g, ' '); return true; }
+    if (tok.name === 'backspace') { this.value = Array.from(this.value).slice(0, -1).join(''); return true; }
+    if (tok.name === 'ctrl+backspace' || tok.name === 'alt+backspace' || tok.name === 'ctrl+w') {
+      this.value = this.value.replace(/[^\s\\/]*[\s\\/]?$/, ''); return true;
+    }
+    if (tok.name === 'ctrl+u') { this.value = ''; return true; }
+    if (isPrintable(tok)) { this.value += tok.raw; return true; }
+    return false;
+  }
+  draw(c, x, y, w, focused) {
+    c.fill(x, y, w, 1, S.input);
+    if (!this.value) {
+      c.text(x + 1, y, truncate(this.placeholder, w - 2), S.inputDim);
+      return focused ? { x: x + 1, y } : null;
+    }
+    const shown = truncateLeft(this.value, w - 3);
+    c.text(x + 1, y, shown, S.input);
+    return focused ? { x: x + 1 + strWidth(shown), y } : null;
+  }
+}
+
+function expandHome(p) {
+  if (p === '~' || p.startsWith('~\\') || p.startsWith('~/')) return path.join(os.homedir(), p.slice(1));
+  return p;
+}
+
+function completeDir(value) {
+  const v = expandHome(value);
+  const endsSep = /[\\/]$/.test(v);
+  const dir = endsSep ? v : path.dirname(v);
+  const prefix = endsSep ? '' : path.basename(v);
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && e.name.toLowerCase().startsWith(prefix.toLowerCase()))
+      .map((e) => e.name);
+  } catch { return value; }
+  if (!entries.length) return value;
+  if (entries.length === 1) return path.join(dir, entries[0]) + path.sep;
+  let common = entries[0];
+  for (const e of entries) {
+    let i = 0;
+    while (i < common.length && i < e.length && common[i].toLowerCase() === e[i].toLowerCase()) i++;
+    common = common.slice(0, i);
+  }
+  return common.length > prefix.length ? path.join(dir, common) : value;
+}
+
+// ------------------------------------------------------------------ new tab
+class NewTabDialog {
+  /** shells: [{ id, label }] ; init: { shell, cwd } */
+  constructor({ shells, init, onSubmit, onCancel }) {
+    this.shells = shells;
+    this.onSubmit = onSubmit;
+    this.onCancel = onCancel;
+    this.shell = Math.max(0, shells.findIndex((s) => s.id === init.shell));
+    this.cwd = new TextField(init.cwd || process.cwd());
+    this.name = new TextField('', '(automatic)');
+    this.focus = 0;
+    this.error = null;
+  }
+
+  key(tok) {
+    const fields = ['shell', 'cwd', 'name'];
+    const field = fields[this.focus];
+    const n = tok.name;
+    this.error = null;
+    if (n === 'escape') { this.onCancel(); return; }
+    if (n === 'enter') { this.submit(); return; }
+    if (n === 'up' || n === 'shift+tab') { this.focus = (this.focus + fields.length - 1) % fields.length; return; }
+    if (n === 'down' || (n === 'tab' && field !== 'cwd')) { this.focus = (this.focus + 1) % fields.length; return; }
+    if (field === 'shell') {
+      const dir = n === 'left' ? -1 : n === 'right' || n === ' ' ? 1 : 0;
+      if (dir) this.shell = (this.shell + dir + this.shells.length) % this.shells.length;
+      return;
+    }
+    if (field === 'cwd') {
+      if (n === 'tab') { this.cwd.value = completeDir(this.cwd.value); return; }
+      this.cwd.key(tok);
+      return;
+    }
+    this.name.key(tok);
+  }
+
+  submit() {
+    const cwd = path.resolve(expandHome(this.cwd.value.trim() || process.cwd()));
+    try {
+      if (!fs.statSync(cwd).isDirectory()) throw new Error();
+    } catch {
+      this.error = 'Folder not found: ' + cwd;
+      this.focus = 1;
+      return;
+    }
+    this.onSubmit({ shell: this.shells[this.shell].id, cwd, name: this.name.value.trim() || null });
+  }
+
+  draw(c) {
+    const w = Math.min(76, c.w - 2);
+    const h = 13 + (this.error ? 1 : 0);
+    const { x, y } = box(c, w, h, 'New tab');
+    const lx = x + 3;
+    const vx = x + 12;
+    const vw = w - 15;
+    let cursor = null;
+    const labels = ['Shell', 'Folder', 'Name'];
+    labels.forEach((label, i) => {
+      const yy = y + 2 + i * 2;
+      const focused = i === this.focus;
+      c.text(lx - 2, yy, focused ? '▸' : ' ', S.labelFocus);
+      c.text(lx, yy, label, focused ? S.labelFocus : S.label);
+      if (i === 0) {
+        let xx = vx;
+        this.shells.forEach((s, j) => {
+          const text = ' ' + s.label + ' ';
+          if (xx + strWidth(text) > vx + vw) return;
+          xx = c.text(xx, yy, text, j === this.shell ? (focused ? S.optSel : S.optSelBlur) : S.opt) + 1;
+        });
+      } else {
+        const cur = (i === 1 ? this.cwd : this.name).draw(c, vx, yy, vw, focused);
+        if (cur) cursor = cur;
+      }
+    });
+    // which agents TG recognizes
+    const ay = y + 8;
+    let ax = c.text(lx, ay, 'Then run any AI CLI inside: ', S.hint);
+    for (const a of AGENTS.slice(0, 6)) {
+      if (ax + strWidth(a.label) + 4 > x + w - 3) break;
+      ax = c.text(ax, ay, a.icon + ' ', sty({ bg: T.dialogBg, fg: a.color }));
+      ax = c.text(ax, ay, a.label.split(' ')[0].toLowerCase() + '  ', S.bg);
+    }
+    const hy = y + h - 2;
+    if (this.error) c.text(lx, hy - 1, truncate(this.error, w - 6), S.error);
+    hints(c, lx, hy, [['↑↓', 'field'], ['←→', 'shell'], ['Tab', 'complete path'], ['Enter', 'create'], ['Esc', 'cancel']], w - 6);
+    return cursor;
+  }
+}
+
+// ------------------------------------------------------------------ prompt
+class PromptDialog {
+  constructor({ title, label, value, placeholder, onSubmit, onCancel }) {
+    this.title = title;
+    this.label = label;
+    this.field = new TextField(value || '', placeholder || '');
+    this.onSubmit = onSubmit;
+    this.onCancel = onCancel;
+  }
+  key(tok) {
+    if (tok.name === 'escape') return this.onCancel();
+    if (tok.name === 'enter') return this.onSubmit(this.field.value.trim());
+    this.field.key(tok);
+  }
+  draw(c) {
+    const w = Math.min(60, c.w - 2);
+    const { x, y } = box(c, w, 7, this.title);
+    c.text(x + 3, y + 2, this.label, S.label);
+    const cur = this.field.draw(c, x + 3, y + 3, w - 6, true);
+    hints(c, x + 3, y + 5, [['Enter', 'confirm'], ['Esc', 'cancel'], ['empty', '= automatic']], w - 6);
+    return cur;
+  }
+}
+
+// ------------------------------------------------------------------ confirm
+class ConfirmDialog {
+  constructor({ title, message, onYes, onNo }) {
+    this.title = title;
+    this.message = message;
+    this.onYes = onYes;
+    this.onNo = onNo;
+  }
+  key(tok) {
+    const n = (tok.name || '').toLowerCase();
+    if (n === 'y' || n === 'enter') return this.onYes();
+    if (n === 'n' || n === 'escape') return this.onNo();
+  }
+  draw(c) {
+    const w = Math.min(Math.max(44, strWidth(this.message) + 8), c.w - 2);
+    const { x, y } = box(c, w, 6, this.title);
+    c.text(x + 3, y + 2, truncate(this.message, w - 6), S.bg);
+    hints(c, x + 3, y + 4, [['Enter/Y', 'yes'], ['Esc/N', 'no']], w - 6);
+    return null;
+  }
+}
+
+// ------------------------------------------------------------------ help
+const HELP = [
+  ['Alt+N', 'New tab'],
+  ['Alt+↑ / Alt+↓', 'Previous / next tab'],
+  ['Ctrl+PgUp / PgDn', 'Previous / next tab'],
+  ['Alt+1 … Alt+9', 'Jump to tab N'],
+  ['Alt+Shift+↑ / ↓', 'Move tab up / down'],
+  ['Alt+R', 'Rename tab'],
+  ['Alt+W', 'Close tab'],
+  ['Alt+B', 'Show / hide sidebar'],
+  ['Shift+PgUp / PgDn', 'Scroll tab history'],
+  ['Mouse wheel', 'Scroll history (or pass to the app)'],
+  ['Shift+drag', 'Select text (native selection)'],
+  ['Click sidebar', 'Switch tab / collapse group'],
+  ['F1', 'This help'],
+  ['Alt+Q', 'Quit TG'],
+];
+
+class HelpDialog {
+  constructor({ onClose }) { this.onClose = onClose; }
+  key() { this.onClose(); }
+  draw(c) {
+    const w = Math.min(66, c.w - 2);
+    const h = HELP.length + 7;
+    const { x, y } = box(c, w, h, 'TG shortcuts');
+    HELP.forEach(([k, d], i) => {
+      c.text(x + 3, y + 2 + i, k, S.key);
+      c.text(x + 24, y + 2 + i, truncate(d, w - 27), S.bg);
+    });
+    let yy = y + h - 4;
+    let xx = c.text(x + 3, yy, 'Agents: ', S.hint);
+    for (const a of AGENTS) {
+      const label = a.label.split(' ')[0];
+      if (xx + strWidth(label) + 4 > x + w - 2) break;
+      xx = c.text(xx, yy, a.icon + ' ', sty({ bg: T.dialogBg, fg: a.color }));
+      xx = c.text(xx, yy, label + '  ', S.bg);
+    }
+    yy += 1;
+    xx = c.text(x + 3, yy, 'Status: ', S.hint);
+    xx = c.text(xx, yy, '⠹ working  ', sty({ bg: T.dialogBg, fg: T.accent }));
+    xx = c.text(xx, yy, '● done  ', sty({ bg: T.dialogBg, fg: T.yellow }));
+    c.text(xx, yy, '✕ exited', sty({ bg: T.dialogBg, fg: T.red }));
+    return null;
+  }
+}
+
+module.exports = { NewTabDialog, PromptDialog, ConfirmDialog, HelpDialog };

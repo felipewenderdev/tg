@@ -1,0 +1,51 @@
+{
+  "name": "tg-terminal",
+  "version": "0.1.0",
+  "description": "TG - a terminal manager (sidebar + tabs) for AI coding agents like Claude Code, Codex and Gemini on Windows 11, running inside your terminal",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/felipewenderwq/tg.git"
+  },
+  "homepage": "https://github.com/felipewenderwq/tg#readme",
+  "bugs": {
+    "url": "https://github.com/felipewenderwq/tg/issues"
+  },
+  "bin": {
+    "tg": "bin/tg.js"
+  },
+  "main": "src/app.js",
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node bin/tg.js",
+    "test": "node test/run.js"
+  },
+  "keywords": [
+    "claude",
+    "claude-code",
+    "codex",
+    "gemini",
+    "ai-agents",
+    "terminal",
+    "tui",
+    "windows",
+    "conpty",
+    "multiplexer",
+    "tabs"
+  ],
+  "license": "MIT",
+  "os": [
+    "win32"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@lydell/node-pty": "^1.2.0-beta.18",
+    "@xterm/headless": "^6.0.0"
+  }
+}
