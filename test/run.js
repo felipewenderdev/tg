@@ -9,8 +9,14 @@ const Canvas = require('../src/canvas');
 
 let passed = 0;
 let failed = 0;
+const pending = [];
 function test(name, fn) {
-  try { fn(); passed++; console.log('  ✓ ' + name); } catch (e) { failed++; console.log('  ✗ ' + name + '\n    ' + e.message); }
+  const ok = () => { passed++; console.log('  ✓ ' + name); };
+  const ko = (e) => { failed++; console.log('  ✗ ' + name + '\n    ' + e.message); };
+  try {
+    const r = fn();
+    if (r && r.then) pending.push(r.then(ok, ko)); else ok();
+  } catch (e) { ko(e); }
 }
 
 console.log('claude');
@@ -120,5 +126,88 @@ test('wide chars', () => {
   assert.strictEqual(c.row(0).replace(/\x1b\[[0-9;]*m/g, ''), '日本x ');
 });
 
-console.log(`\n${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+console.log('waiting detection');
+const { detectWaiting } = require('../src/tab');
+const screen = (...lines) => lines.reverse(); // detectWaiting takes lines bottom first
+test('agent approval prompts', () => {
+  assert.ok(detectWaiting(screen(' Bash command', '   npm test', ' Do you want to proceed?', ' ❯ 1. Yes', '   2. No', '')));
+  assert.ok(detectWaiting(screen('Would you like to run the following command?', '$ rm -rf dist', '› 1. Yes, proceed')));
+  assert.ok(detectWaiting(screen('? Shell  npm install', 'Allow execution of: npm?', '● 1. Yes, allow once')));
+  assert.ok(detectWaiting(screen('Add src/app.js to the chat? (Y)es/(N)o/(D)on\'t ask again [Yes]:')));
+});
+test('normal screens are not waiting', () => {
+  assert.ok(!detectWaiting(screen('✻ Thinking… (esc to interrupt)', '> ')));
+  assert.ok(!detectWaiting(screen('PS C:\\code> ', '')));
+  // a y/n question far above the prompt is history, not a pending question
+  assert.ok(!detectWaiting(screen('Overwrite? [y/n] y', 'done', 'line', 'line', 'PS C:\\> ')));
+});
+
+console.log('usage / cost');
+const usage = require('../src/usage');
+const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+test('prices by model', () => {
+  assert.strictEqual(usage.priceFor('claude-opus-5-5').in, 4);
+  assert.strictEqual(usage.priceFor('claude-opus-5').in, 5);
+  assert.strictEqual(usage.priceFor('claude-opus-4-1-20250805').in, 15);
+  assert.strictEqual(usage.priceFor('claude-sonnet-5-5').read, 0.10);
+  assert.strictEqual(usage.priceFor('claude-fable-5-2').out, 40);
+  assert.strictEqual(usage.priceFor('claude-3-5-haiku-20241022').in, 0.80);
+  assert.strictEqual(usage.priceFor('gpt-5'), null);
+});
+test('cost of a response', () => {
+  // Opus 5.5: 1M input $4, 1M 1h-cache write 2x = $8, 1M read $0.20, 1M output $20
+  near(usage.costOf('claude-opus-5-5', {
+    input_tokens: 1e6, cache_creation_input_tokens: 1e6, cache_read_input_tokens: 1e6, output_tokens: 1e6,
+    cache_creation: { ephemeral_1h_input_tokens: 1e6, ephemeral_5m_input_tokens: 0 },
+  }), 4 + 8 + 0.2 + 20);
+  // no TTL breakdown -> 5-minute writes (1.25x); fast mode doubles
+  near(usage.costOf('claude-opus-5-5', { cache_creation_input_tokens: 1e6, speed: 'fast' }), 10);
+  // Haiku 5.5 long-prompt tier
+  near(usage.costOf('claude-haiku-5-5', { input_tokens: 200000, output_tokens: 0 }), 0.1);
+});
+test('transcript: repeated message ids are counted once, subagents included', async () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-usage-'));
+  const file = path.join(dir, 'sess.jsonl');
+  const u = { input_tokens: 1000, output_tokens: 1000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+  const line = (id, extra = {}) => JSON.stringify({ type: 'assistant', message: { id, model: 'claude-opus-5-5', usage: u }, ...extra }) + '\n';
+  fs.writeFileSync(file, line('a') + line('a') + JSON.stringify({ type: 'user', message: {} }) + '\n');
+  let r = await usage.sessionUsage(file);
+  near(r.cost, (1000 * 4 + 1000 * 20) / 1e6);
+  assert.strictEqual(r.context, 1000);
+  fs.appendFileSync(file, line('b'));
+  fs.mkdirSync(path.join(dir, 'sess', 'subagents'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'sess', 'subagents', 'agent-1.jsonl'), line('c', { isSidechain: true }));
+  r = await usage.sessionUsage(file);
+  near(r.cost, 3 * (1000 * 4 + 1000 * 20) / 1e6);
+  assert.strictEqual(r.tokens, 6000);
+});
+test('token / cost formatting', () => {
+  assert.strictEqual(usage.fmtTokens(950), '950');
+  assert.strictEqual(usage.fmtTokens(1234), '1.2k');
+  assert.strictEqual(usage.fmtTokens(45600), '46k');
+  assert.strictEqual(usage.fmtTokens(4200000), '4.2M');
+  assert.strictEqual(usage.fmtCost(1.234), '$1.23');
+  assert.strictEqual(usage.fmtCost(123.4), '$123');
+});
+
+console.log('themes / notifications');
+const T = require('../src/theme');
+test('switching themes updates the shared palette', () => {
+  assert.strictEqual(T.applyTheme('dracula'), 'dracula');
+  assert.strictEqual(T.accent, '#ff79c6');
+  assert.strictEqual(T.applyTheme('nope'), 'tg');
+  assert.strictEqual(T.accent, '#d97757');
+  for (const t of T.THEMES) for (const k of ['sidebarBg', 'textBright', 'inputBg', 'bannerBg']) assert.ok(/^#[0-9a-f]{6}$/i.test(t[k]), t.name + ' ' + k);
+});
+test('toast xml is escaped', () => {
+  const { toastXml } = require('../src/notify');
+  assert.ok(toastXml('a <b> & "c"', "it's").includes('a &lt;b&gt; &amp; &quot;c&quot;'));
+});
+
+Promise.all(pending).then(() => {
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+});

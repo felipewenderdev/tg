@@ -37,6 +37,32 @@ function childEnv() {
 // Text shown by agent TUIs while they are working
 const BUSY_RE = /esc to (interrupt|cancel)|\(esc to |press esc to stop|ctrl\+c to (interrupt|cancel)/i;
 
+// Text shown by agent TUIs when they stop to ask you something (tool approval,
+// edit confirmation...). Matched anywhere on the visible screen.
+const WAIT_RE = new RegExp([
+  /\bDo you want to (proceed|make this edit|make these edits|create|allow|run|overwrite|delete|fetch|use|execute|apply)\b/.source, // Claude, Copilot
+  /\bWould you like to (run|make|apply|allow|proceed|execute)\b/.source, // Codex
+  /\bAllow (execution|this|command|tool)\b.*\?/.source, // Gemini, Codex
+  /\bApply this change\?/.source, // Gemini
+  /\bYes, allow (once|always)\b/.source,
+  /\bWaiting for (your )?(approval|confirmation|permission)\b/.source,
+].join('|'), 'i');
+
+// y/n questions only count on the last lines (the prompt the cursor is on)
+const YN_RE = /\[y\/n\]|\(y\/n\)|\(Y\)es\/\(N\)o/i;
+
+/** Is a screen (lines, bottom first) asking the user something? */
+function detectWaiting(lines) {
+  let nonEmpty = 0;
+  for (const s of lines) {
+    if (!s.trim()) continue;
+    nonEmpty++;
+    if (WAIT_RE.test(s)) return true;
+    if (nonEmpty <= 3 && YN_RE.test(s)) return true;
+  }
+  return false;
+}
+
 class Tab {
   /** opts: { shell?, cwd, folder?, name?, cols, rows } */
   constructor(opts, events) {
@@ -68,6 +94,10 @@ class Tab {
     this.screenEffort = null;
     this.liveEffort = null;
     this.screenBusy = false;
+    this.screenWaiting = false;
+    this.usage = null;     // { cost, tokens, context } of the current Claude session
+    this.pastCost = 0;     // cost of earlier sessions run in this tab
+    this.sessionCosts = new Map(); // sessionId -> cost
 
     this.term = new Terminal({
       cols: this.cols, rows: this.rows, scrollback: 10000, allowProposedApi: true,
@@ -96,11 +126,33 @@ class Tab {
 
   get pid() { return this.pty ? this.pty.pid : 0; }
 
+  /** Is the agent in this tab stopped, waiting for the user to approve / answer? */
+  get waiting() {
+    if (!this.agent || this.exited) return false;
+    if (this.claude && /wait|permission|approv|input/i.test(this.claude.status || '')) return true;
+    return this.screenWaiting;
+  }
+
   /** Is the agent in this tab working right now? */
   get busy() {
-    if (!this.agent || this.exited) return false;
+    if (!this.agent || this.exited || this.waiting) return false;
     if (this.claude && this.claude.status) return this.claude.status === 'busy';
     return this.screenBusy;
+  }
+
+  /** 'exited' | 'waiting' | 'busy' | 'idle' */
+  get state() {
+    if (this.exited) return 'exited';
+    if (this.waiting) return 'waiting';
+    if (this.busy) return 'busy';
+    return 'idle';
+  }
+
+  /** Estimated cost of every agent session run in this tab. */
+  totalCost() {
+    let c = 0;
+    for (const v of this.sessionCosts.values()) c += v;
+    return c;
   }
 
   start() {
@@ -148,7 +200,8 @@ class Tab {
   clearAgent() {
     this.agent = this.agentPid = this.agentProc = this.claude = null;
     this.model = this.effort = this.screenModel = this.screenEffort = this.liveEffort = null;
-    this.screenBusy = false;
+    this.screenBusy = this.screenWaiting = false;
+    this.usage = null;
   }
 
   write(data) {
@@ -224,12 +277,13 @@ class Tab {
     let live = null;
     let model = null;
     let effort = null;
+    const lines = [...this.screenLines()];
     const modelRe = id === 'claude'
       ? /\b(Opus|Sonnet|Haiku|Fable)\s+(\d+(?:\.\d+)?)(?:\s+with\s+(low|medium|high|xhigh|max)\s+effort)?/
       : id === 'gemini'
         ? /\b(gemini-[\w.-]+)/i
         : /\b(gpt-[\w.-]+|o[134](?:-mini|-pro)?|codex-[\w.-]+)\b(?:\s+(minimal|low|medium|high|xhigh))?/i;
-    for (const s of this.screenLines()) {
+    for (const s of lines) {
       if (!busy && BUSY_RE.test(s)) busy = true;
       if (!live) {
         const m = /\b(low|medium|high|xhigh|max) · \/effort\b/.exec(s);
@@ -258,6 +312,7 @@ class Tab {
       }
     }
     this.screenBusy = busy;
+    this.screenWaiting = detectWaiting(lines);
     this.liveEffort = live;
     if (model) { this.screenModel = model; this.screenEffort = effort; }
   }
@@ -280,4 +335,4 @@ class Tab {
   }
 }
 
-module.exports = { Tab, availableShells };
+module.exports = { Tab, availableShells, detectWaiting };

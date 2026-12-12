@@ -11,7 +11,9 @@ const agents = require('./agents');
 const config = require('./config');
 const T = require('./theme');
 const { sty, truncate, truncateLeft, strWidth } = require('./util');
-const { NewTabDialog, PromptDialog, ConfirmDialog, HelpDialog } = require('./dialogs');
+const { NewTabDialog, PromptDialog, ConfirmDialog, HelpDialog, ThemeDialog } = require('./dialogs');
+const usage = require('./usage');
+const notify = require('./notify');
 
 function debug(...a) {
   if (!process.env.TG_DEBUG) return;
@@ -21,25 +23,26 @@ function debug(...a) {
 const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 // ---- chrome styles
-const S = {
+const S = {};
+T.onThemeChange(() => Object.assign(S, {
   sb: sty({ bg: T.sidebarBg, fg: T.sidebarFg }),
   sbDim: sty({ bg: T.sidebarBg, fg: T.sidebarDim }),
   sbBrand: sty({ bg: T.sidebarBg, fg: T.accent, bold: true }),
   sbGroup: sty({ bg: T.sidebarBg, fg: T.sidebarFg }),
-  sbGroupActive: sty({ bg: T.sidebarBg, fg: '#ffffff', bold: true }),
+  sbGroupActive: sty({ bg: T.sidebarBg, fg: T.textBright, bold: true }),
   strip: sty({ bg: T.stripBg, fg: T.sidebarDim }),
-  stripActive: sty({ fg: '#ffffff' }),
+  stripActive: sty({ fg: T.textBright }),
   stripPlus: sty({ bg: T.stripBg, fg: T.accent }),
-  badge: sty({ bg: T.accent, fg: '#1a1110', bold: true }),
+  badge: sty({ bg: T.accent, fg: T.badgeFg, bold: true }),
   sbName: sty({ bg: T.sidebarBg, fg: T.sidebarFg }),
-  act: sty({ bg: T.activeBg, fg: '#ffffff' }),
-  actName: sty({ bg: T.activeBg, fg: '#ffffff' }),
+  act: sty({ bg: T.activeBg, fg: T.textBright }),
+  actName: sty({ bg: T.activeBg, fg: T.textBright }),
   actDim: sty({ bg: T.activeBg, fg: T.sidebarDim }),
   actBar: sty({ bg: T.activeBg, fg: T.accent, bold: true }),
   newTab: sty({ bg: T.sidebarBg, fg: T.accent }),
-  banner: sty({ bg: '#5c2b30', fg: '#ffffff' }),
-  bannerKey: sty({ bg: '#5c2b30', fg: T.yellow, bold: true }),
-};
+  banner: sty({ bg: T.bannerBg, fg: T.textBright }),
+  bannerKey: sty({ bg: T.bannerBg, fg: T.yellow, bold: true }),
+}));
 
 function fg(color, bg, extra = {}) { return sty({ fg: color, bg, ...extra }); }
 
@@ -65,6 +68,9 @@ class App {
     this.opts = opts;
     this.cfg = config.load();
     this.state = config.loadState();
+    this.themeName = T.applyTheme(opts.theme || this.cfg.theme);
+    this.focused = true;   // is the TG window focused (focus events)
+    this.taskbar = null;   // last taskbar progress state written
     this.out = process.stdout;
     this.tabs = [];
     this.active = null;
@@ -139,6 +145,7 @@ class App {
     this.restored = true;
     try {
       this.out.write(
+        notify.taskbarSequence('none') +
         '\x1b[?1004l\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?7h\x1b[0m\x1b[?25h\x1b[?1049l',
       );
       process.stdin.setRawMode(false);
@@ -311,6 +318,22 @@ class App {
     this.scheduleRender();
   }
 
+  openThemePicker() {
+    const preview = (name) => { this.themeName = T.applyTheme(name); this.prevRows = []; this.scheduleRender(); };
+    this.dialog = new ThemeDialog({
+      current: this.themeName,
+      onPreview: preview,
+      onSubmit: (name) => {
+        preview(name);
+        this.cfg.theme = name;
+        config.saveConfig({ theme: name });
+        this.dialog = null;
+      },
+      onCancel: () => { this.dialog = null; this.scheduleRender(); },
+    });
+    this.scheduleRender();
+  }
+
   askQuit() {
     const working = this.tabs.filter((t) => t.busy).length;
     const n = this.tabs.length;
@@ -328,6 +351,7 @@ class App {
   // ------------------------------------------------------------------ input
   onToken(tok) {
     if (tok.type === 'focus') {
+      this.focused = tok.focused;
       const t = this.active;
       if (t && t.term.modes.sendFocusMode) t.write(tok.focused ? '\x1b[I' : '\x1b[O');
       return;
@@ -356,6 +380,7 @@ class App {
       case 'alt+q': this.askQuit(); return;
       case 'alt+r': this.renameTab(); return;
       case 'alt+b': this.sidebarOpen = !this.sidebarOpen; this.onResize(); return;
+      case 'alt+T': this.openThemePicker(); return;
       case 'f1': this.showHelp(); return;
       case 'alt+up': case 'ctrl+pageup': this.cycle(-1); return;
       case 'alt+down': case 'ctrl+pagedown': this.cycle(1); return;
@@ -466,7 +491,7 @@ class App {
       const sessions = needClaude ? await claude.readSessions() : new Map();
       for (const t of this.tabs) {
         if (!t.agent) continue;
-        const wasBusy = t.busy;
+        const before = t.state;
         if (t.agent.id === 'claude') {
           // npm installs run claude under node; the session file is keyed by that pid
           t.claude = sessions.get(t.agentPid) || null;
@@ -474,20 +499,72 @@ class App {
             const file = await claude.transcriptPath(t.claude.sessionId, t.claude.cwd);
             const lm = file ? await claude.lastModel(file) : null;
             if (lm) { t.model = lm.model; t.effort = lm.effort; }
+            if (this.cfg.showCost && file) {
+              const u = await usage.sessionUsage(file);
+              if (u) { t.usage = u; t.sessionCosts.set(t.claude.sessionId, u.cost); }
+            }
           }
         } else {
           t.agentDefaults = agents.agentDefaults(t.agent.id);
         }
         t.scanScreen();
-        // finished while in background -> mark as unseen
-        if (wasBusy && !t.busy && t !== this.active) {
-          t.unseen = true;
-          if (this.cfg.bell) this.out.write('\x07');
-        }
+        this.trackState(t, before, t.state);
       }
+      this.updateTaskbar();
     } catch (e) { debug('poll', e); }
     this.polling = false;
     this.scheduleRender();
+  }
+
+  /** Is this tab what the user is looking at right now? */
+  inView(t) {
+    return t === this.active && this.focused && !this.dialog;
+  }
+
+  /**
+   * State changes -> "done" marks and notifications. Both are debounced so a
+   * flickering working indicator doesn't fire them: "finished" must hold for
+   * ~2.5 s, "waiting" must be seen on two polls in a row.
+   */
+  trackState(t, before, now) {
+    const ts = Date.now();
+    if (before === 'busy' && now === 'idle') t.doneAt = ts;
+    if (now === 'busy' || now === 'waiting' || now === 'exited') t.doneAt = 0;
+    if (t.doneAt && ts - t.doneAt >= 2500) {
+      t.doneAt = 0;
+      if (t !== this.active) t.unseen = true;
+      if (!this.inView(t)) this.alert(t, 'finished');
+    }
+    if (now === 'waiting') {
+      t.waitPolls = (t.waitPolls || 0) + 1;
+      if (t.waitPolls === 2 && !this.inView(t)) this.alert(t, 'waiting');
+    } else {
+      t.waitPolls = 0;
+    }
+  }
+
+  alert(t, kind) {
+    if (this.cfg.bell) this.out.write('\x07');
+    if (!this.cfg.notifications) return;
+    const label = t.agent ? t.agent.label : 'Shell';
+    const ws = path.basename(t.groupDir() || '') || t.groupDir() || '';
+    const name = t.displayName();
+    const where = name === label ? ws : `${name} · ${ws}`;
+    if (kind === 'waiting') {
+      notify.toast(`${label} needs your approval`, where);
+    } else {
+      const cost = this.cfg.showCost && t.usage && t.usage.cost > 0 ? ` · ~${usage.fmtCost(t.usage.cost)}` : '';
+      notify.toast(`${label} finished`, where + cost);
+    }
+  }
+
+  /** Windows Terminal taskbar: yellow when an agent waits for you, spinning while any works. */
+  updateTaskbar() {
+    if (!this.cfg.taskbarProgress) return;
+    const st = this.tabs.some((t) => t.waiting) ? 'waiting' : this.tabs.some((t) => t.busy) ? 'busy' : 'none';
+    if (st === this.taskbar) return;
+    this.taskbar = st;
+    this.out.write(notify.taskbarSequence(st));
   }
 
   tick() {
@@ -506,8 +583,9 @@ class App {
   statusIcon(t, bg) {
     const spin = SPINNER[this.frame % SPINNER.length];
     if (t.exited) return ['✕', fg(T.red, bg)];
+    if (t.waiting) return ['?', fg(T.yellow, bg, { bold: true })];
     if (t.busy) return [spin, fg(T.accent, bg)];
-    if (t.unseen) return ['●', fg(T.yellow, bg)];
+    if (t.unseen) return ['●', fg(T.green, bg)];
     if (!t.agent && Date.now() - t.lastOutput < 700) return [spin, fg(T.sidebarDim, bg)];
     return null;
   }
@@ -534,6 +612,13 @@ class App {
     // brand
     c.text(2, 1, 'tg', S.sbBrand);
     c.text(5, 1, 'workspaces', S.sbDim);
+    if (this.cfg.showCost) {
+      const total = this.tabs.reduce((a, t) => a + t.totalCost(), 0);
+      if (total > 0) {
+        const s = '~' + usage.fmtCost(total);
+        if (16 + s.length < w) c.text(w - 2 - s.length, 1, s, S.sbDim);
+      }
+    }
 
     const lines = []; // { draw(y), action, tab }
     for (const g of this.ordered()) {
@@ -541,6 +626,7 @@ class App {
       const label = path.basename(g.dir || '') || g.dir || '?';
       const hasActive = g.tabs.includes(this.active);
       const busy = g.tabs.filter((t) => t.busy).length;
+      const waiting = g.tabs.filter((t) => t.waiting).length;
       // workspace header: ▾ 📁 name ............ 3
       lines.push({
         action: () => {
@@ -550,9 +636,11 @@ class App {
         draw: (y) => {
           c.text(1, y, collapsed ? '▸' : '▾', S.sbDim);
           c.text(3, y, '📁', S.sb, 2);
-          const right = busy ? `${SPINNER[this.frame % SPINNER.length]} ${g.tabs.length}` : String(g.tabs.length);
+          const right = waiting ? `? ${g.tabs.length}`
+            : busy ? `${SPINNER[this.frame % SPINNER.length]} ${g.tabs.length}` : String(g.tabs.length);
           c.text(6, y, truncate(label, w - 9 - strWidth(right)), hasActive ? S.sbGroupActive : S.sbGroup);
-          c.text(w - 2 - strWidth(right), y, right, busy ? fg(T.accent, T.sidebarBg) : S.sbDim);
+          const rightSt = waiting ? fg(T.yellow, T.sidebarBg, { bold: true }) : busy ? fg(T.accent, T.sidebarBg) : S.sbDim;
+          c.text(w - 2 - strWidth(right), y, right, rightSt);
         },
       });
       if (!collapsed) {
@@ -572,7 +660,7 @@ class App {
               rowBase(y);
               const ic = t.icon();
               c.text(4, y, ic.icon, fg(ic.color, bg, { bold: true }));
-              const nameSt = isActive ? S.actName : t.unseen ? fg('#ffffff', bg) : S.sbName;
+              const nameSt = isActive ? S.actName : t.unseen || t.waiting ? fg(T.textBright, bg) : S.sbName;
               c.text(6, y, truncate(t.displayName(), w - 10), nameSt);
               const status = this.statusIcon(t, bg);
               if (status) c.text(w - 3, y, status[0], status[1]);
@@ -583,7 +671,14 @@ class App {
             lines.push({
               tab: t,
               action: activate,
-              draw: (y) => { rowBase(y); this.drawModel(c, 6, y, t, bg, w - 8); },
+              draw: (y) => {
+                rowBase(y);
+                const cost = this.cfg.showCost && t.totalCost() > 0 ? usage.fmtCost(t.totalCost()) : '';
+                const room = w - 8 - (cost ? cost.length + 1 : 0);
+                if (cost && room < 8) { this.drawModel(c, 6, y, t, bg, w - 8); return; }
+                this.drawModel(c, 6, y, t, bg, room);
+                if (cost) c.text(w - 2 - cost.length, y, cost, fg(T.sidebarDim, bg));
+              },
             });
           }
         }
@@ -616,9 +711,17 @@ class App {
     const sy = h - 2;
     const nAgents = this.tabs.filter((t) => t.agent).length;
     const working = this.tabs.filter((t) => t.busy).length;
-    let x = c.text(2, sy, `${nAgents} agent${nAgents === 1 ? '' : 's'}`, S.sbDim);
-    x = c.text(x, sy, ' · ', S.sbDim);
-    c.text(x, sy, `${working} working`, working ? fg(T.accent, T.sidebarBg) : S.sbDim);
+    const nWaiting = this.tabs.filter((t) => t.waiting).length;
+    const end = w - 5;
+    let x = c.text(2, sy, `${nAgents} agent${nAgents === 1 ? '' : 's'}`, S.sbDim, end - 2);
+    if (working || !nWaiting) {
+      x = c.text(x, sy, ' · ', S.sbDim, end - x);
+      x = c.text(x, sy, `${working} working`, working ? fg(T.accent, T.sidebarBg) : S.sbDim, end - x);
+    }
+    if (nWaiting) {
+      x = c.text(x, sy, ' · ', S.sbDim, end - x);
+      c.text(x, sy, `${nWaiting} waiting`, fg(T.yellow, T.sidebarBg, { bold: true }), end - x);
+    }
     c.text(w - 4, sy, 'F1', S.sbDim);
     this.rowActions[sy] = () => this.showHelp();
   }
@@ -675,10 +778,23 @@ class App {
     }
     let st = null;
     if (t.exited) st = ['✕ Exited', T.red];
+    else if (t.waiting) st = ['? Needs your approval', T.yellow];
     else if (t.busy) st = [SPINNER[this.frame % SPINNER.length] + ' Working', T.accent];
-    else if (t.unseen) st = ['● Done', T.yellow];
+    else if (t.unseen) st = ['● Done', T.green];
     else if (t.agent) st = ['Idle', T.sidebarDim];
-    if (st && x + 4 < end) { x += 2; x = c.text(x, y, st[0], fg(st[1]), end - x); }
+    if (st && x + 4 < end) { x += 2; x = c.text(x, y, st[0], fg(st[1], null, { bold: t.waiting }), end - x); }
+    // ~$0.42 · 45k ctx · 1.2M tok (Claude Code sessions)
+    const u = this.cfg.showCost && t.usage;
+    if (u && (u.cost > 0 || u.tokens > 0)) {
+      const parts = [];
+      if (!u.unpriced || u.cost > 0) parts.push('~' + usage.fmtCost(u.cost));
+      if (u.context) parts.push(usage.fmtTokens(u.context) + ' ctx');
+      parts.push(usage.fmtTokens(u.tokens) + ' tok');
+      // keep the cwd visible: drop parts from the right until it fits
+      const cwdRoom = 12;
+      while (parts.length && x + 2 + strWidth(parts.join(' · ')) > end - cwdRoom) parts.pop();
+      if (parts.length) { x += 2; x = c.text(x, y, parts.join(' · '), fg(T.sidebarDim)); }
+    }
     const right = t.scroll ? `↑ ${t.scroll} lines` : homeShort(t.groupDir());
     const room = end - x - 3;
     if (room > 8) {

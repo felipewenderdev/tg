@@ -17,6 +17,8 @@ Options:
   -s, --shell <shell>      pwsh, powershell, cmd, bash (Git Bash) or wsl
   -n, --name <name>        name of the first tab
   -r, --restore            restore the previous session
+  -t, --theme <name>       color theme: tg, catppuccin, dracula, tokyonight,
+                           nord, gruvbox, rosepine (Alt+Shift+T inside TG)
   -h, --help               show this help
   -v, --version            show the version
 
@@ -43,6 +45,7 @@ function parseArgs(argv) {
       case '-s': case '--shell': o.shell = value(); break;
       case '-n': case '--name': o.name = value(); break;
       case '-r': case '--restore': o.restore = true; break;
+      case '-t': case '--theme': o.theme = value(); break;
       case '-h': case '--help': console.log(HELP); process.exit(0); break;
       case '-v': case '--version': console.log(pkg.version); process.exit(0); break;
       default: {
@@ -55,6 +58,10 @@ function parseArgs(argv) {
   }
   if (o.shell && !['pwsh', 'powershell', 'cmd', 'bash', 'wsl'].includes(o.shell)) {
     fail('shell must be pwsh, powershell, cmd, bash or wsl');
+  }
+  if (o.theme) {
+    const names = require('../src/theme').THEMES.map((t) => t.name);
+    if (!names.includes(o.theme.toLowerCase())) fail('theme must be one of: ' + names.join(', '));
   }
   return o;
 }

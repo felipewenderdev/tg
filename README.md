@@ -12,7 +12,10 @@ what is running in each tab:
 - **Numbered tab strip** with the tabs of the current workspace, and a header showing the workspace, agent, model and status.
 - **Agent icon per tab**: ✻ Claude Code, ⬡ Codex, ✦ Gemini, ◉ Copilot, ⬢ Cursor Agent, ◧ OpenCode, ✧ Qwen Code, ϟ Amp, ◆ Aider, ◭ Goose. Plain shells get their own icon.
 - **Model and effort** of each agent (for example *Opus 5.5 · low* or *gpt-5-codex · high*).
-- **Status**: ⠹ working, ● done (finished while you were in another tab). Idle tabs stay quiet.
+- **Status**: ⠹ working, **?** needs your approval (the agent stopped to ask you something), ● done (finished while you were in another tab). Idle tabs stay quiet.
+- **Notifications**: a Windows notification when an agent finishes or needs your approval while you're in another tab or another window. In Windows Terminal the taskbar icon also spins while agents work and turns yellow when one is waiting for you.
+- **Cost and tokens** of Claude Code sessions: estimated cost per tab and in total, context size and tokens used.
+- **Themes**: TG, Catppuccin Mocha, Dracula, Tokyo Night, Nord, Gruvbox Dark and Rosé Pine (`Alt+Shift+T`).
 - **Real terminals**: every tab is a Windows ConPTY and keeps running in the background.
 - **Restore**: `tg -r` reopens your last tabs and folders.
 - Mouse support, scrollback, bracketed paste, focus events, truecolor.
@@ -49,6 +52,7 @@ tg                 # open TG with a shell tab in the current folder
 tg C:\code\api     # start in another folder
 tg -s cmd          # pick the shell (pwsh, powershell, cmd, bash, wsl)
 tg -r              # restore the previous tabs
+tg -t dracula      # pick a color theme
 tg --help
 ```
 
@@ -62,6 +66,7 @@ tg --help
 | `Alt+R` | Rename tab |
 | `Alt+W` | Close tab |
 | `Alt+B` | Toggle sidebar |
+| `Alt+Shift+T` | Pick a color theme (live preview) |
 | `Shift+PgUp/PgDn`, mouse wheel | Scrollback |
 | `Shift+drag` | Native text selection (Windows Terminal) |
 | `F1` | Help |
@@ -77,9 +82,13 @@ TG only reads. It never changes any agent's settings.
 2. **Model and effort**, from the most precise source available:
    - Claude Code: the session transcript (`~/.claude/projects/…/<session>.jsonl`), the welcome banner, the live `/effort` hint, then `~/.claude/settings.json`.
    - Other agents: `--model` / `-m` flags, what the agent shows on screen, then its config (`~/.codex/config.toml`, `~/.gemini/settings.json`).
-3. **Status**: Claude Code writes `busy` / `idle` to `~/.claude/sessions/<pid>.json`. For other agents TG looks for their "esc to interrupt" working indicator.
+3. **Status**: an agent is *waiting for you* when its approval prompt is on screen ("Do you want to proceed?", "Would you like to run…", "Allow execution…", `[y/n]`…). Otherwise, Claude Code writes `busy` / `idle` to `~/.claude/sessions/<pid>.json`. For other agents TG looks for their "esc to interrupt" working indicator.
 
 Want another agent? Add an entry to [`src/agents.js`](src/agents.js). It's one object with a name, an icon, a color and a match rule. PRs welcome!
+
+## Cost estimate
+
+For Claude Code, TG adds up the `usage` of every response in the session transcript (subagents included) and prices it at Anthropic's API list prices, including cache reads, 5-minute and 1-hour cache writes, and fast mode. On a Pro or Max subscription you don't pay per token, so read it as *what this would cost on the API*. It shows in the header (`~$0.42 · 45k ctx · 1.2M tok`), next to each tab's model, and as a total at the top of the sidebar.
 
 ## Config
 
@@ -87,11 +96,21 @@ Optional `~/.tg/config.json`:
 
 ```json
 {
+  "theme": "tg",
+  "notifications": true,
+  "taskbarProgress": true,
+  "showCost": true,
   "sidebarWidth": 32,
   "shell": "pwsh",
   "bell": false
 }
 ```
+
+- `theme`: `tg`, `catppuccin`, `dracula`, `tokyonight`, `nord`, `gruvbox` or `rosepine`. `Alt+Shift+T` saves your pick here.
+- `notifications`: Windows notification when an agent finishes or needs you while you aren't looking at it.
+- `taskbarProgress`: Windows Terminal taskbar progress while agents work (yellow while one is waiting).
+- `showCost`: estimated cost and tokens of Claude Code sessions.
+- `bell`: also beep on those events.
 
 ## Development
 
@@ -107,9 +126,12 @@ node test/e2e.js -s cmd  # runs TG inside a pseudo-terminal and prints screen sn
 | `src/agents.js` | known agents: icons, colors, matching |
 | `src/procs.js` | background process watcher |
 | `src/claude.js` | Claude Code session/transcript reader |
+| `src/usage.js` | token usage and cost estimate from transcripts |
+| `src/notify.js` | Windows toasts and taskbar progress |
+| `src/theme.js` | color themes |
 | `src/canvas.js` | cell grid; only changed rows are redrawn |
 | `src/input.js` | keyboard / mouse / paste parser |
-| `src/dialogs.js` | new tab, rename, confirm, help |
+| `src/dialogs.js` | new tab, rename, confirm, help, theme picker |
 
 ## License
 

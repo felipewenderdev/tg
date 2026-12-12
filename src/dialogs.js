@@ -7,21 +7,22 @@ const T = require('./theme');
 const { sty, truncate, truncateLeft, strWidth } = require('./util');
 const { AGENTS } = require('./agents');
 
-const S = {
+const S = {};
+T.onThemeChange(() => Object.assign(S, {
   bg: sty({ bg: T.dialogBg, fg: T.dialogFg }),
   border: sty({ bg: T.dialogBg, fg: T.dialogBorder }),
   title: sty({ bg: T.dialogBg, fg: T.dialogFg }),
   label: sty({ bg: T.dialogBg, fg: T.sidebarDim }),
   labelFocus: sty({ bg: T.dialogBg, fg: T.accent, bold: true }),
   opt: sty({ bg: T.dialogBg, fg: T.sidebarDim }),
-  optSel: sty({ bg: T.dialogSel, fg: '#ffffff', bold: true }),
+  optSel: sty({ bg: T.dialogSel, fg: T.textBright, bold: true }),
   optSelBlur: sty({ bg: T.dialogBg, fg: T.dialogFg, bold: true, underline: true }),
-  input: sty({ bg: '#262636', fg: '#ffffff' }),
-  inputDim: sty({ bg: '#262636', fg: T.sidebarDim, italic: true }),
+  input: sty({ bg: T.inputBg, fg: T.textBright }),
+  inputDim: sty({ bg: T.inputBg, fg: T.sidebarDim, italic: true }),
   hint: sty({ bg: T.dialogBg, fg: T.sidebarDim }),
   key: sty({ bg: T.dialogBg, fg: T.yellow }),
   error: sty({ bg: T.dialogBg, fg: T.red }),
-};
+}));
 
 function box(c, w, h, title) {
   const x = Math.max(0, Math.floor((c.w - w) / 2));
@@ -250,6 +251,7 @@ const HELP = [
   ['Alt+R', 'Rename tab'],
   ['Alt+W', 'Close tab'],
   ['Alt+B', 'Show / hide sidebar'],
+  ['Alt+Shift+T', 'Pick a color theme'],
   ['Shift+PgUp / PgDn', 'Scroll tab history'],
   ['Mouse wheel', 'Scroll history (or pass to the app)'],
   ['Shift+drag', 'Select text (native selection)'],
@@ -280,10 +282,52 @@ class HelpDialog {
     yy += 1;
     xx = c.text(x + 3, yy, 'Status: ', S.hint);
     xx = c.text(xx, yy, '⠹ working  ', sty({ bg: T.dialogBg, fg: T.accent }));
-    xx = c.text(xx, yy, '● done  ', sty({ bg: T.dialogBg, fg: T.yellow }));
+    xx = c.text(xx, yy, '? needs you  ', sty({ bg: T.dialogBg, fg: T.yellow, bold: true }));
+    xx = c.text(xx, yy, '● done  ', sty({ bg: T.dialogBg, fg: T.green }));
     c.text(xx, yy, '✕ exited', sty({ bg: T.dialogBg, fg: T.red }));
     return null;
   }
 }
 
-module.exports = { NewTabDialog, PromptDialog, ConfirmDialog, HelpDialog };
+// ------------------------------------------------------------------ themes
+/** List of themes; moving the selection previews it live. */
+class ThemeDialog {
+  constructor({ current, onPreview, onSubmit, onCancel }) {
+    this.themes = T.THEMES;
+    this.original = current;
+    this.sel = Math.max(0, this.themes.findIndex((t) => t.name === current));
+    this.onPreview = onPreview;
+    this.onSubmit = onSubmit;
+    this.onCancel = onCancel;
+  }
+  key(tok) {
+    const n = tok.name;
+    if (n === 'escape') { this.onPreview(this.original); this.onCancel(); return; }
+    if (n === 'enter') { this.onSubmit(this.themes[this.sel].name); return; }
+    const dir = n === 'up' || n === 'shift+tab' ? -1 : n === 'down' || n === 'tab' ? 1 : 0;
+    if (dir) {
+      this.sel = (this.sel + dir + this.themes.length) % this.themes.length;
+      this.onPreview(this.themes[this.sel].name);
+    }
+  }
+  draw(c) {
+    const w = Math.min(46, c.w - 2);
+    const h = this.themes.length + 5;
+    const { x, y } = box(c, w, h, 'Theme');
+    this.themes.forEach((t, i) => {
+      const yy = y + 2 + i;
+      const on = i === this.sel;
+      if (on) c.fill(x + 2, yy, w - 4, 1, S.optSel);
+      c.text(x + 3, yy, (on ? '▸ ' : '  ') + t.label, on ? S.optSel : S.bg);
+      // swatches: accent, green, yellow, red, blue, purple
+      let sx = x + w - 3 - 12;
+      for (const col of [t.accent, t.green, t.yellow, t.red, t.blue, t.purple]) {
+        sx = c.text(sx, yy, '██', sty({ bg: on ? T.dialogSel : T.dialogBg, fg: col }));
+      }
+    });
+    hints(c, x + 3, y + h - 2, [['↑↓', 'preview'], ['Enter', 'save'], ['Esc', 'cancel']], w - 6);
+    return null;
+  }
+}
+
+module.exports = { NewTabDialog, PromptDialog, ConfirmDialog, HelpDialog, ThemeDialog };

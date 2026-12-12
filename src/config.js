@@ -12,6 +12,10 @@ const DEFAULTS = {
   sidebarWidth: 32, // columns
   shell: null,      // 'pwsh' | 'powershell' | 'cmd' | 'bash' | 'wsl' (default: first found)
   bell: false,      // beep when a background agent finishes
+  theme: 'tg',      // tg, catppuccin, dracula, tokyonight, nord, gruvbox, rosepine
+  notifications: true,   // Windows toast when an agent finishes or needs you (TG not in view)
+  taskbarProgress: true, // Windows Terminal taskbar progress while agents work / wait
+  showCost: true,   // estimated API cost and tokens of Claude Code sessions
 };
 
 function readJson(file) {
@@ -33,4 +37,12 @@ function saveState(state) {
   } catch { /* not fatal */ }
 }
 
-module.exports = { DIR, CONFIG, DEFAULTS, load, loadState, saveState };
+/** Merges `patch` into ~/.tg/config.json, keeping the user's other keys. */
+function saveConfig(patch) {
+  try {
+    fs.mkdirSync(DIR, { recursive: true });
+    fs.writeFileSync(CONFIG, JSON.stringify({ ...(readJson(CONFIG) || {}), ...patch }, null, 2));
+  } catch { /* not fatal */ }
+}
+
+module.exports = { DIR, CONFIG, DEFAULTS, load, loadState, saveState, saveConfig };
