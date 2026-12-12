@@ -20,6 +20,9 @@ function debug(...a) {
   require('fs').appendFileSync(process.env.TG_DEBUG, a.map((x) => (x && x.stack) || String(x)).join(' ') + '\n');
 }
 
+// longest wait for the shells to close when quitting
+const QUIT_WAIT_MS = 3000;
+
 // sidebar marks of the two panes of a split: side by side / stacked
 const SPLIT_MARK = { v: ['◧', '◨'], h: ['⬒', '⬓'] };
 
@@ -176,9 +179,15 @@ class App {
     } catch { /* ignore */ }
     // restore first: killing a pty can raise a console CTRL_C event
     this.restoreTerminal();
+    process.stdin.pause();
     this.procs.stop();
-    for (const t of this.tabs) t.dispose();
-    process.exit(0);
+    // Wait for every ConPTY to close before exiting. Calling process.exit()
+    // right after node-pty's kill() (which cleans up asynchronously on Windows)
+    // left TG hanging after quit most of the time, until it was killed
+    // (exit code 1). The cap keeps a stuck shell from holding TG open.
+    const gone = this.tabs.map((t) => t.dispose());
+    Promise.race([Promise.all(gone), new Promise((r) => setTimeout(r, QUIT_WAIT_MS))])
+      .then(() => process.exit(0));
   }
 
   // ------------------------------------------------------------------ layout

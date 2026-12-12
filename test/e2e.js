@@ -17,11 +17,12 @@ const ROWS = +(process.env.ROWS || 30);
 const args = process.argv.slice(2);
 
 const term = new Terminal({ cols: COLS, rows: ROWS, allowProposedApi: true });
+const T0 = { t: 0 };
 const p = pty.spawn(process.execPath, [path.join(__dirname, '..', 'bin', 'tg.js'), ...args], {
   name: 'xterm-256color', cols: COLS, rows: ROWS, cwd: process.cwd(), env: process.env,
 });
 p.onData((d) => term.write(d));
-p.onExit(({ exitCode }) => { console.log('[tg exited', exitCode + ']'); });
+p.onExit(({ exitCode }) => { console.log('[tg exited', exitCode + ']', T0.t ? (Date.now() - T0.t) + 'ms after the last key' : ''); });
 
 function snapshot(label) {
   const b = term.buffer.active;
@@ -37,7 +38,7 @@ let n = 0;
   for (const [delay, keys] of steps) {
     await new Promise((r) => setTimeout(r, delay));
     if (keys === null) snapshot('snapshot ' + ++n);
-    else p.write(keys);
+    else { p.write(keys); T0.t = Date.now(); }
   }
   try { p.kill(); } catch { /* ignore */ }
   setTimeout(() => process.exit(0), 300);

@@ -173,6 +173,7 @@ class Tab {
     }
     const p = this.pty;
     p.onData((d) => {
+      if (this.disposed) return;
       this.lastOutput = Date.now();
       this.term.write(d, () => this.events.onOutput(this));
     });
@@ -219,16 +220,26 @@ class Tab {
     }
   }
 
+  /**
+   * Stops the shell. Resolves when ConPTY reports that it is gone: node-pty's
+   * kill() on Windows finishes its cleanup asynchronously, and a process that
+   * exits before that can hang (see App.quit).
+   */
   kill() {
-    if (this.pty && !this.exited) {
-      try { this.pty.kill(); } catch { /* already gone */ }
-    }
+    const p = this.pty;
+    if (!p || this.exited) { this.exited = true; return Promise.resolve(); }
+    const gone = new Promise((resolve) => p.onExit(() => resolve()));
     this.exited = true;
+    try { p.kill(); } catch { return Promise.resolve(); /* already gone */ }
+    return gone;
   }
 
+  /** Kills the shell and frees the emulator. Resolves like kill(). */
   dispose() {
-    this.kill();
+    const gone = this.kill();
+    this.disposed = true;
     try { this.term.dispose(); } catch { /* ignore */ }
+    return gone;
   }
 
   /** Name: user's > Claude session name > agent > shell title > shell. */
