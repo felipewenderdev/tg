@@ -207,6 +207,48 @@ test('toast xml is escaped', () => {
   assert.ok(toastXml('a <b> & "c"', "it's").includes('a &lt;b&gt; &amp; &quot;c&quot;'));
 });
 
+console.log('logos (sixel)');
+const sixel = require('../src/sixel');
+const { AGENTS } = require('../src/agents');
+test('every bundled logo decodes and belongs to an agent', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const ids = AGENTS.map((a) => a.id);
+  for (const f of fs.readdirSync(path.join(__dirname, '..', 'assets', 'icons')).filter((f) => f.endsWith('.png'))) {
+    const id = f.slice(0, -4);
+    assert.ok(ids.includes(id), f + ' is not an agent id');
+    const img = sixel.decodePng(fs.readFileSync(path.join(__dirname, '..', 'assets', 'icons', f)));
+    assert.ok(img && img.w > 0 && img.rgba.length === img.w * img.h * 4, f);
+  }
+});
+test('sixel encoding: size, palette, run lengths, transparency', () => {
+  // 3x7 image: red top row, transparent elsewhere except the bottom-left pixel
+  const rgba = Buffer.alloc(3 * 7 * 4);
+  for (let x = 0; x < 3; x++) rgba.set([255, 0, 0, 255], x * 4);
+  rgba.set([0, 0, 255, 255], (6 * 3) * 4);
+  const s = sixel.encodeSixel({ w: 3, h: 7, rgba }, '#000000');
+  assert.ok(s.startsWith('\x1bP0;1;0q"1;1;3;7'));
+  assert.ok(s.endsWith('\x1b\\'));
+  assert.ok(s.includes('#0;2;100;0;0#1;2;0;0;100'), s); // palette: red, blue
+  assert.ok(s.endsWith('#0@@@-#1@\x1b\\'), s);         // red row; next band: 1 blue pixel, trailing blanks dropped
+  const opaque = sixel.encodeSixel({ w: 3, h: 7, rgba }, '#000000', true);
+  assert.ok(opaque.includes(';2;0;0;0'), 'background painted when opaque');
+});
+test('logos are cached and missing ones are null', () => {
+  assert.strictEqual(sixel.icon('aider', 4, 2, '#000000'), null);
+  const a = sixel.icon('claude', 4, 2, '#111117');
+  assert.ok(a && a.includes('"1;1;40;40'));
+  assert.strictEqual(sixel.icon('claude', 4, 2, '#111117'), a);
+});
+test('Device Attributes reply is a token, not a key', () => {
+  const toks = [];
+  const p = new InputParser((t) => toks.push(t));
+  p.feed('\x1b[?61;4;6;7;14;21;22;23;24;28;32;42c');
+  assert.strictEqual(toks.length, 1);
+  assert.strictEqual(toks[0].type, 'da');
+  assert.ok(toks[0].params.includes(4));
+});
+
 Promise.all(pending).then(() => {
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

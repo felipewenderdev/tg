@@ -10,10 +10,11 @@ const claude = require('./claude');
 const agents = require('./agents');
 const config = require('./config');
 const T = require('./theme');
-const { sty, truncate, truncateLeft, strWidth } = require('./util');
+const { sty, truncate, truncateLeft, strWidth, mix } = require('./util');
 const { NewTabDialog, PromptDialog, ConfirmDialog, HelpDialog, ThemeDialog, SplitDialog } = require('./dialogs');
 const usage = require('./usage');
 const notify = require('./notify');
+const sixel = require('./sixel');
 
 function debug(...a) {
   if (!process.env.TG_DEBUG) return;
@@ -89,6 +90,11 @@ class App {
     this.collapsed = new Set();
     this.prevRows = [];
     this.rowActions = [];
+    this.rowHits = {};     // sidebar buttons inside a row: y -> [{ x0, x1, action }]
+    // agent logos as Sixel images: forced on/off by config, or detected (Device Attributes)
+    this.images = this.cfg.icons === 'images';
+    this.frameIcons = [];  // logos to draw this frame: { id, x, y, cols, rows, bg }
+    this.prevIcons = new Map(); // key -> icon drawn last frame
     this.renderTimer = null;
     this.frame = 0;
     this.syncWait = 0;
@@ -108,7 +114,8 @@ class App {
       '\x1b[?1000h\x1b[?1002h\x1b[?1006h' + // mouse (buttons + drag, SGR)
       '\x1b[?2004h' +              // bracketed paste
       '\x1b[?1004h' +              // focus events
-      '\x1b[2J',
+      '\x1b[2J' +
+      (this.cfg.icons === 'auto' ? '\x1b[c' : ''), // Device Attributes: does it do Sixel?
     );
     process.stdin.setRawMode(true);
     process.stdin.setEncoding('utf8');
@@ -474,6 +481,15 @@ class App {
 
   // ------------------------------------------------------------------ input
   onToken(tok) {
+    if (tok.type === 'da') {
+      // attribute 4 = Sixel graphics
+      if (this.cfg.icons === 'auto' && tok.params.includes(4) !== this.images) {
+        this.images = !this.images;
+        this.prevRows = [];
+        this.scheduleRender();
+      }
+      return;
+    }
     if (tok.type === 'focus') {
       this.focused = tok.focused;
       const t = this.active;
@@ -548,6 +564,8 @@ class App {
     if (L.sbW && m.x < L.sbW) {
       if (wheel) { this.cycle(m.b & 1 ? 1 : -1); return; }
       if (m.release || motion || button !== 0) return;
+      const hit = (this.rowHits[m.y] || []).find((r) => m.x >= r.x0 && m.x < r.x1);
+      if (hit) { hit.action(); return; }
       const action = this.rowActions[m.y];
       if (action) action();
       return;
@@ -735,11 +753,39 @@ class App {
     return x;
   }
 
+  /**
+   * Where the tab is, from its workspace: "Terminal Gerencier" at the root,
+   * "Terminal Gerencier/src/api" in a subfolder (the subfolder stands out),
+   * "~/elsewhere" outside it. Keeps the end when it does not fit.
+   */
+  drawLocation(c, x, y, t, bg, maxW) {
+    const ws = t.groupDir() || '';
+    const cwd = t.cwd || ws;
+    const wsName = path.basename(ws) || ws;
+    const rel = ws ? path.relative(ws, cwd) : '';
+    const dim = fg(T.sidebarDim, bg);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      c.text(x, y, truncateLeft(homeShort(cwd), maxW), fg(T.sidebarFg, bg));
+      return;
+    }
+    if (!rel) { c.text(x, y, truncate(wsName, maxW), dim); return; }
+    const sub = rel.split(path.sep).join('/');
+    const head = wsName + '/';
+    if (strWidth(head) + strWidth(sub) > maxW) {
+      // drop the workspace part first, then the start of the subfolder
+      c.text(x, y, truncateLeft(sub, maxW), fg(T.sidebarFg, bg));
+      return;
+    }
+    x = c.text(x, y, head, dim);
+    c.text(x, y, sub, fg(T.sidebarFg, bg));
+  }
+
   drawSidebar(c, L) {
     const w = L.sbW;
     const h = L.H;
     c.fill(0, 0, w, h, S.sb);
     this.rowActions = [];
+    this.rowHits = {};
 
     // brand
     c.text(2, 1, 'tg', S.sbBrand);
@@ -798,44 +844,73 @@ class App {
       });
       if (!collapsed) {
         for (const t of g.tabs) {
+          // a rounded card per tab (the active one stands out, the rest stay quiet):
+          //   ╭──────────────────────────────╮
+          //   │ 🦀 Claude Code  Opus 5.5      ⠋ × │
+          //   │    Terminal Gerencier/src/api   high · $0.42 │
+          //   ╰──────────────────────────────╯
           const isActive = t === this.active;
           const bg = isActive ? T.activeBg : T.sidebarBg;
+          const border = fg(t.waiting ? T.yellow : isActive ? T.accent : mix(T.sidebarBg, T.dialogBorder, 0.55), T.sidebarBg);
           const activate = () => this.activate(t);
-          const rowBase = (y) => {
-            c.fill(0, y, w, 1, isActive ? S.act : S.sb);
-            if (isActive) c.text(0, y, '▎', S.actBar);
+          const logo = this.images && t.agent && sixel.hasIcon(t.agent.id); // Sixel logo: 2 columns x 1 row
+          const x0 = 1;
+          const x1 = w - 2; // right border column
+          const tx = x0 + 5; // text column
+          const inner = (y) => {
+            c.text(x0, y, '│', border);
+            c.fill(x0 + 1, y, x1 - x0 - 1, 1, sty({ bg, fg: T.sidebarFg }));
+            c.text(x1, y, '│', border);
           };
-          // agent / shell icon + name ............ status
+          const edge = (y, l, r) => c.text(x0, y, l + '─'.repeat(Math.max(0, x1 - x0 - 1)) + r, border);
+          lines.push({ tab: t, action: activate, draw: (y) => edge(y, '╭', '╮') });
+          // icon  name  model · effort ........ status ×
           lines.push({
             tab: t,
             action: activate,
             draw: (y) => {
-              rowBase(y);
+              inner(y);
               const ic = t.icon();
-              const pi = sp ? sp.tabs.indexOf(t) : -1;
-              if (pi >= 0) c.text(2, y, SPLIT_MARK[sp.dir][pi], fg(shown ? T.accent : T.sidebarDim, bg));
-              c.text(4, y, ic.icon, fg(ic.color, bg, { bold: true }));
-              const nameSt = isActive ? S.actName : t.unseen || t.waiting ? fg(T.textBright, bg) : S.sbName;
-              c.text(6, y, truncate(t.displayName(), w - 10), nameSt);
+              if (logo) this.frameIcons.push({ id: t.agent.id, x: x0 + 2, y, cols: 2, rows: 1, bg, opaque: true });
+              else c.text(x0 + 2, y, ic.icon, fg(ic.color, bg, { bold: true }));
+              const closeX = x1 - 2;
               const status = this.statusIcon(t, bg);
-              if (status) c.text(w - 3, y, status[0], status[1]);
+              const end = closeX - (status ? 3 : 1);
+              const titleSt = isActive || t.unseen || t.waiting ? fg(T.textBright, bg, { bold: isActive }) : fg(T.sidebarFg, bg);
+              const title = t.customName || (t.claude && t.claude.name) || (t.agent ? t.agent.label : t.shellLabel || 'Shell');
+              let x = c.text(tx, y, truncate(title, end - tx), titleSt);
+              const mi = t.agent ? t.modelInfo() || {} : {};
+              const ml = mi.model && modelLabel(t.agent.id, mi.model);
+              if (ml && x + 6 < end) c.text(x + 2, y, truncate(ml, end - x - 2), fg(modelColor(t.agent, mi.model), bg));
+              if (status) c.text(closeX - 2, y, status[0], status[1]);
+              c.text(closeX, y, '×', fg(isActive ? T.sidebarFg : mix(bg, T.sidebarDim, 0.6), bg));
+              (this.rowHits[y] = this.rowHits[y] || []).push({ x0: closeX - 1, x1: closeX + 2, action: () => this.closeTab(t) });
             },
           });
-          // model · effort (agents only)
-          if (t.agent) {
-            lines.push({
-              tab: t,
-              action: activate,
-              draw: (y) => {
-                rowBase(y);
-                const cost = this.cfg.showCost && t.totalCost() > 0 ? usage.fmtCost(t.totalCost()) : '';
-                const room = w - 8 - (cost ? cost.length + 1 : 0);
-                if (cost && room < 8) { this.drawModel(c, 6, y, t, bg, w - 8); return; }
-                this.drawModel(c, 6, y, t, bg, room);
-                if (cost) c.text(w - 2 - cost.length, y, cost, fg(T.sidebarDim, bg));
-              },
-            });
-          }
+          // split mark  workspace/subfolder ........ effort · cost
+          lines.push({
+            tab: t,
+            action: activate,
+            draw: (y) => {
+              inner(y);
+              const pi = sp ? sp.tabs.indexOf(t) : -1;
+              if (pi >= 0) c.text(x0 + 2, y, SPLIT_MARK[sp.dir][pi], fg(shown ? T.accent : T.sidebarDim, bg));
+              const cost = this.cfg.showCost && t.totalCost() > 0 ? usage.fmtCost(t.totalCost()) : '';
+              const effort = t.agent ? (t.modelInfo() || {}).effort : null;
+              // right side: effort · cost, dropped (effort first) when the folder needs the room
+              let right = [effort, cost].filter(Boolean);
+              const rw = () => strWidth(right.join(' · '));
+              while (right.length && x1 - 2 - tx - rw() < 12) right = right.slice(1);
+              const end = x1 - 1 - (right.length ? rw() + 1 : 0);
+              this.drawLocation(c, tx, y, t, bg, end - tx);
+              let rx = x1 - 1 - rw();
+              right.forEach((part, i) => {
+                if (i) rx = c.text(rx, y, ' · ', fg(T.sidebarDim, bg));
+                rx = c.text(rx, y, part, fg(part === effort ? T.effort[effort] || T.sidebarDim : T.sidebarDim, bg));
+              });
+            },
+          });
+          lines.push({ tab: t, action: activate, draw: (y) => edge(y, '╰', '╯') });
         }
       }
       lines.push({ draw: () => {} });
@@ -925,8 +1000,16 @@ class App {
     const ws = path.basename(t.groupDir() || '') || t.groupDir() || '';
     x = c.text(x, y, ' ' + truncate(ws, Math.min(24, Math.max(4, p.hw - 6))) + ' ', focused ? S.badge : S.badgeDim, end - x);
     x += 2;
+    const ic = t.icon();
+    if (this.images && t.agent && sixel.hasIcon(t.agent.id) && x + 3 < end) {
+      this.frameIcons.push({ id: t.agent.id, x, y, cols: 2, rows: 1, bg: null });
+      x += 3;
+    } else {
+      x = c.text(x, y, ' ' + ic.icon + ' ', sty({ fg: ic.color, bg: mix(T.sidebarBg, ic.color, 0.22), bold: true }), end - x);
+      x += 1;
+    }
     if (t.agent) {
-      x = c.text(x, y, t.agent.label.split(' ')[0].toLowerCase(), fg(t.agent.color, null, { bold: true }));
+      x = c.text(x, y, t.agent.label, fg(t.agent.color, null, { bold: true }));
       x += 2;
       x = this.drawModel(c, x, y, t, null, Math.max(0, end - x));
     } else {
@@ -1028,7 +1111,8 @@ class App {
     this.lastPanes = panes;
     for (const p of panes) if (p.tab.cols !== p.w || p.tab.rows !== p.h) p.tab.resize(p.w, p.h);
     const c = new Canvas(L.W, L.H);
-    if (L.sbW) this.drawSidebar(c, L); else this.rowActions = [];
+    this.frameIcons = [];
+    if (L.sbW) this.drawSidebar(c, L); else { this.rowActions = []; this.rowHits = {}; }
     this.drawTabStrip(c, L);
     let cursor = null;
     const split = panes.length > 1;
@@ -1047,21 +1131,57 @@ class App {
       const cur = this.drawTerm(c, p);
       if (focused) cursor = cur;
     }
+    // a logo is only drawn where nothing (a dialog) was painted over its cells
+    const iconSig = (ic) => {
+      let s = '';
+      for (let y = ic.y; y < ic.y + ic.rows; y++) {
+        for (let x = ic.x; x < ic.x + ic.cols; x++) s += c.chars[y * c.w + x] + c.styles[y * c.w + x] + '|';
+      }
+      return s;
+    };
+    const sigs = this.frameIcons.map(iconSig);
     if (this.dialog) cursor = this.dialog.draw(c) || null;
+    const icons = new Map();
+    this.frameIcons.forEach((ic, i) => {
+      if (iconSig(ic) !== sigs[i]) return;
+      if (ic.bg === null) ic.bg = cellBg(c.styles[ic.y * c.w + ic.x]);
+      icons.set([ic.id, ic.x, ic.y, ic.cols, ic.rows, ic.bg, !!ic.opaque].join(':'), ic);
+    });
+    // text written over a logo erases it, but a logo that is gone leaves its
+    // pixels behind: repaint the rows it covered
+    for (const [k, ic] of this.prevIcons) {
+      if (!icons.has(k)) for (let y = ic.y; y < ic.y + ic.rows; y++) this.prevRows[y] = null;
+    }
 
     let out = '\x1b[?2026h\x1b[?25l';
+    const written = new Set();
     for (let y = 0; y < L.H; y++) {
       const row = c.row(y);
       if (this.prevRows[y] !== row) {
         out += `\x1b[${y + 1};1H` + row;
         this.prevRows[y] = row;
+        written.add(y);
       }
     }
     this.prevRows.length = L.H;
+    for (const [k, ic] of icons) {
+      let dirty = !this.prevIcons.has(k);
+      for (let y = ic.y; y < ic.y + ic.rows && !dirty; y++) dirty = written.has(y);
+      const img = dirty && sixel.icon(ic.id, ic.cols, ic.rows, ic.bg, ic.opaque);
+      if (img) out += `\x1b[${ic.y + 1};${ic.x + 1}H` + img;
+    }
+    this.prevIcons = icons;
     if (cursor) out += `\x1b[${cursor.y + 1};${cursor.x + 1}H\x1b[?25h`;
     out += '\x1b[?2026l';
     this.out.write(out);
   }
+}
+
+/** Background color (#rrggbb) of a canvas style string; the terminal's own background when it has none. */
+function cellBg(style) {
+  const m = /48;2;(\d+);(\d+);(\d+)/.exec(style || '');
+  if (!m) return T.termBg || '#0c0c0c';
+  return '#' + [m[1], m[2], m[3]].map((v) => (+v).toString(16).padStart(2, '0')).join('');
 }
 
 // xterm cell -> SGR parameter string

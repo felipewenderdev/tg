@@ -46,6 +46,14 @@ const AGENTS = [
     match: (p) => /^aider(\.exe)?$/i.test(p.name) || /[\\/ ]aider(\.exe)?["\s]|-m aider\b/i.test(p.cmd + ' '),
   },
   {
+    id: 'grok', label: 'Grok', icon: '⊘', color: '#e8e8ee',
+    match: (p) => /^grok(\.exe)?$/i.test(p.name) || /grok-cli|@vibe-kit[\\/]grok/i.test(p.cmd),
+  },
+  {
+    id: 'antigravity', label: 'Antigravity', icon: 'Λ', color: '#f2784b',
+    match: (p) => /^antigravity(\.exe)?$/i.test(p.name),
+  },
+  {
     id: 'goose', label: 'Goose', icon: '◭', color: '#c9c9d6',
     match: (p) => /^goose(\.exe)?$/i.test(p.name),
   },

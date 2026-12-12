@@ -64,6 +64,13 @@ function hexToRgb(hex) {
   return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
 }
 
+/** Blend two #rrggbb colors: t=0 gives `a`, t=1 gives `b`. */
+function mix(a, b, t) {
+  const x = hexToRgb(a);
+  const y = hexToRgb(b);
+  return '#' + x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, '0')).join('');
+}
+
 const styleCache = new Map();
 /**
  * Build an SGR parameter string from a style description.
@@ -87,4 +94,4 @@ function sty(s) {
   return v;
 }
 
-module.exports = { charWidth, strWidth, truncate, truncateLeft, sty };
+module.exports = { charWidth, strWidth, truncate, truncateLeft, sty, mix };

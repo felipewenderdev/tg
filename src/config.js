@@ -9,13 +9,14 @@ const CONFIG = path.join(DIR, 'config.json');
 const STATE = path.join(DIR, 'state.json');
 
 const DEFAULTS = {
-  sidebarWidth: 32, // columns
+  sidebarWidth: 36, // columns
   shell: null,      // 'pwsh' | 'powershell' | 'cmd' | 'bash' | 'wsl' (default: first found)
   bell: false,      // beep when a background agent finishes
   theme: 'tg',      // tg, catppuccin, dracula, tokyonight, nord, gruvbox, rosepine
   notifications: true,   // Windows toast when an agent finishes or needs you (TG not in view)
   taskbarProgress: true, // Windows Terminal taskbar progress while agents work / wait
   showCost: true,   // estimated API cost and tokens of Claude Code sessions
+  icons: 'auto',    // agent logos: 'auto' (images when the terminal supports Sixel), 'images', 'text'
 };
 
 function readJson(file) {

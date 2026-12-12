@@ -11,8 +11,9 @@ what is running in each tab:
 - **Workspaces**: the sidebar is a tree of project folders, with the agents working in each one underneath. Collapse a workspace with a click.
 - **Split view**: two tabs at once, side by side or stacked (two Claudes, or Claude + Git Bash…). `Alt+S` picks a new shell or an open tab; the sidebar shows the split and marks its panes with ◧ ◨ (or ⬒ ⬓).
 - **Numbered tab strip** with the tabs of the current workspace, and a header showing the workspace, agent, model and status.
-- **Agent icon per tab**: ✻ Claude Code, ⬡ Codex, ✦ Gemini, ◉ Copilot, ⬢ Cursor Agent, ◧ OpenCode, ✧ Qwen Code, ϟ Amp, ◆ Aider, ◭ Goose. Plain shells get their own icon.
-- **Model and effort** of each agent (for example *Opus 5.5 · low* or *gpt-5-codex · high*).
+- **Tab cards**: every tab is a small rounded card with the agent's logo, its name and model, a × to close it, and where it runs: `my-project` at the workspace root, `my-project/`**`src/api`** in a subfolder. The active card is highlighted, the others stay quiet.
+- **Real agent logos**: the Claude Code crab, Codex, Gemini, Copilot, Cursor, OpenCode, Qwen, Amp, Grok, Antigravity and Goose, drawn as images in Windows Terminal 1.22+ (Sixel graphics). Other terminals get Unicode icons instead (✻ Claude Code, ⬡ Codex, ✦ Gemini…). Plain shells get their own icon.
+- **Model and effort** of each agent (for example *Opus 5.5* and *high*, or *gpt-5-codex*).
 - **Status**: ⠹ working, **?** needs your approval (the agent stopped to ask you something), ● done (finished while you were in another tab). Idle tabs stay quiet.
 - **Notifications**: a Windows notification when an agent finishes or needs your approval while you're in another tab or another window. In Windows Terminal the taskbar icon also spins while agents work and turns yellow when one is waiting for you.
 - **Cost and tokens** of Claude Code sessions: estimated cost per tab and in total, context size and tokens used.
@@ -87,11 +88,11 @@ TG only reads. It never changes any agent's settings.
    - Other agents: `--model` / `-m` flags, what the agent shows on screen, then its config (`~/.codex/config.toml`, `~/.gemini/settings.json`).
 3. **Status**: an agent is *waiting for you* when its approval prompt is on screen ("Do you want to proceed?", "Would you like to run…", "Allow execution…", `[y/n]`…). Otherwise, Claude Code writes `busy` / `idle` to `~/.claude/sessions/<pid>.json`. For other agents TG looks for their "esc to interrupt" working indicator.
 
-Want another agent? Add an entry to [`src/agents.js`](src/agents.js). It's one object with a name, an icon, a color and a match rule. PRs welcome!
+Want another agent? Add an entry to [`src/agents.js`](src/agents.js). It's one object with a name, an icon, a color and a match rule. For its logo, drop a PNG made for dark backgrounds at `assets/icons/<id>.png`. PRs welcome!
 
 ## Cost estimate
 
-For Claude Code, TG adds up the `usage` of every response in the session transcript (subagents included) and prices it at Anthropic's API list prices, including cache reads, 5-minute and 1-hour cache writes, and fast mode. On a Pro or Max subscription you don't pay per token, so read it as *what this would cost on the API*. It shows in the header (`~$0.42 · 45k ctx · 1.2M tok`), next to each tab's model, and as a total at the top of the sidebar.
+For Claude Code, TG adds up the `usage` of every response in the session transcript (subagents included) and prices it at Anthropic's API list prices, including cache reads, 5-minute and 1-hour cache writes, and fast mode. On a Pro or Max subscription you don't pay per token, so read it as *what this would cost on the API*. It shows in the header (`~$0.42 · 45k ctx · 1.2M tok`), on each tab's card, and as a total at the top of the sidebar.
 
 ## Config
 
@@ -103,7 +104,8 @@ Optional `~/.tg/config.json`:
   "notifications": true,
   "taskbarProgress": true,
   "showCost": true,
-  "sidebarWidth": 32,
+  "sidebarWidth": 36,
+  "icons": "auto",
   "shell": "pwsh",
   "bell": false
 }
@@ -113,6 +115,7 @@ Optional `~/.tg/config.json`:
 - `notifications`: Windows notification when an agent finishes or needs you while you aren't looking at it.
 - `taskbarProgress`: Windows Terminal taskbar progress while agents work (yellow while one is waiting).
 - `showCost`: estimated cost and tokens of Claude Code sessions.
+- `icons`: `auto` shows the agents' logos as images when the terminal supports Sixel, `images` always, `text` never (Unicode icons). Logos: [LobeHub Icons](https://github.com/lobehub/lobe-icons), see `assets/icons`.
 - `bell`: also beep on those events.
 
 ## Development
@@ -133,6 +136,8 @@ node test/e2e.js -s cmd  # runs TG inside a pseudo-terminal and prints screen sn
 | `src/notify.js` | Windows toasts and taskbar progress |
 | `src/theme.js` | color themes |
 | `src/canvas.js` | cell grid; only changed rows are redrawn |
+| `src/sixel.js` | agent logos: PNG decoding and Sixel images |
+| `assets/icons/` | agent logos ([LobeHub Icons](https://github.com/lobehub/lobe-icons), MIT) |
 | `src/input.js` | keyboard / mouse / paste parser |
 | `src/dialogs.js` | new tab, rename, confirm, help, theme picker |
 

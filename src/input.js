@@ -6,6 +6,7 @@
  *   { type: 'paste', text }
  *   { type: 'mouse', raw, b, x, y, release }      (SGR 1006 mouse, 0-based x/y)
  *   { type: 'focus', focused }
+ *   { type: 'da', params }                         (reply to a Device Attributes query)
  *
  * Windows Terminal + Node (raw VT input mode) deliver plain VT sequences, so a
  * small tokenizer is enough.
@@ -112,6 +113,8 @@ class InputParser {
         if (seq === '\x1b[200~') { this.pasting = ''; continue; }
         if (seq === '\x1b[I') { this.onToken({ type: 'focus', focused: true }); continue; }
         if (seq === '\x1b[O') { this.onToken({ type: 'focus', focused: false }); continue; }
+        const da = /^\x1b\[\?([\d;]*)c$/.exec(seq);
+        if (da) { this.onToken({ type: 'da', params: da[1].split(';').map(Number) }); continue; }
         const m = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(seq);
         if (m) {
           this.onToken({
