@@ -249,6 +249,62 @@ test('Device Attributes reply is a token, not a key', () => {
   assert.ok(toks[0].params.includes(4));
 });
 
+console.log('split / files / palette');
+const splits = require('../src/split');
+const AREA = { x: 10, y: 1, w: 101, h: 30 };
+test('split: up to 4 panes tile the area exactly', () => {
+  for (const l of Object.values(splits.LAYOUTS)) {
+    const root = l.build(['a', 'b', 'c', 'd']);
+    const { panes, dividers } = splits.place(root, AREA);
+    assert.strictEqual(panes.length, l.panes);
+    let cells = 0;
+    for (const p of panes) {
+      cells += p.w * (p.h + 1);
+      assert.ok(p.x >= 10 && p.hy >= 1 && p.x + p.w <= 111 && p.y + p.h <= 31);
+    }
+    for (const d of dividers) if (d.dir === 'v') cells += d.len;
+    assert.strictEqual(cells, AREA.w * AREA.h, l.label);
+  }
+});
+test('split: insert, replace, remove', () => {
+  let n = splits.insert(splits.leaf('a'), 'a', 'b', 'v');
+  n = splits.insert(n, 'b', 'c', 'h');
+  assert.deepStrictEqual(splits.tabsOf(n), ['a', 'b', 'c']);
+  assert.deepStrictEqual(splits.tabsOf(splits.replace(n, 'a', 'x')), ['x', 'b', 'c']);
+  n = splits.remove(n, 'b');
+  assert.deepStrictEqual(splits.tabsOf(n), ['a', 'c']);
+  assert.strictEqual(splits.remove(n, 'a').tab, 'c');
+});
+test('split: dragging a divider respects the minimum sizes', () => {
+  const root = splits.LAYOUTS.columns.build(['a', 'b']);
+  splits.drag(splits.place(root, AREA).dividers[0], 40, 5);
+  assert.strictEqual(splits.place(root, AREA).dividers[0].x, 40);
+  splits.drag(splits.place(root, AREA).dividers[0], 0, 5);
+  assert.strictEqual(splits.place(root, AREA).panes[0].w, 20);
+  assert.ok(!splits.fits(root, { x: 0, y: 0, w: 40, h: 10 }));
+});
+test('split: saved and restored; bad data is ignored', () => {
+  const tabs = ['a', 'b', 'c', 'd'];
+  const root = splits.LAYOUTS.grid.build(tabs);
+  assert.deepStrictEqual(splits.deserialize(JSON.parse(JSON.stringify(splits.serialize(root, tabs))), tabs), root);
+  assert.deepStrictEqual(splits.tabsOf(splits.deserialize({ a: 1, b: 0, dir: 'h' }, tabs)), ['b', 'a']); // old format
+  for (const bad of [null, {}, { a: 0, b: 0 }, { a: 0, b: 9 }, 0]) assert.strictEqual(splits.deserialize(bad, tabs), null);
+});
+test('explorer: paths are relative and quoted for each shell', () => {
+  const { pathForPrompt } = require('../src/files');
+  assert.strictEqual(pathForPrompt('C:\\p\\src\\a.js', 'C:\\p', 'pwsh', false), 'src\\a.js');
+  assert.strictEqual(pathForPrompt('C:\\p\\src\\a.js', 'C:\\p', 'pwsh', true), 'src/a.js');
+  assert.strictEqual(pathForPrompt("C:\\p\\it's $x.js", 'C:\\p', 'pwsh', false), "'it''s $x.js'");
+  assert.strictEqual(pathForPrompt('C:\\p\\a b.js', 'C:\\p', 'cmd', false), '"a b.js"');
+  assert.strictEqual(pathForPrompt('C:\\p\\a.js', 'C:\\p\\src', 'bash', false), 'C:/p/a.js');
+});
+test('command palette filter', () => {
+  const { filterItems } = require('../src/dialogs');
+  const items = [{ label: 'New tab' }, { label: 'Close tab' }, { label: 'Tab color' }];
+  assert.deepStrictEqual(filterItems(items, 'tab').map((i) => i.label), ['Tab color', 'New tab', 'Close tab']);
+  assert.deepStrictEqual(filterItems(items, 'ta clo').map((i) => i.label), ['Close tab']);
+});
+
 Promise.all(pending).then(() => {
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

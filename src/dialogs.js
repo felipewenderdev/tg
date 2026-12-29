@@ -24,9 +24,9 @@ T.onThemeChange(() => Object.assign(S, {
   error: sty({ bg: T.dialogBg, fg: T.red }),
 }));
 
-function box(c, w, h, title) {
+function box(c, w, h, title, top = null) {
   const x = Math.max(0, Math.floor((c.w - w) / 2));
-  const y = Math.max(0, Math.floor((c.h - h) / 2));
+  const y = top === null ? Math.max(0, Math.floor((c.h - h) / 2)) : top;
   c.fill(x, y, w, h, S.bg);
   c.text(x, y, '╭' + '─'.repeat(w - 2) + '╮', S.border);
   for (let i = 1; i < h - 1; i++) {
@@ -244,20 +244,21 @@ class ConfirmDialog {
 const HELP = [
   ['Alt+N', 'New tab in this workspace'],
   ['Alt+Shift+N', 'New workspace (pick a folder)'],
-  ['Alt+↑ / Alt+↓', 'Previous / next tab'],
-  ['Ctrl+PgUp / PgDn', 'Previous / next tab'],
+  ['Alt+Shift+P', 'Command palette: every command and tab'],
+  ['Alt+↑ / Alt+↓', 'Previous / next tab (or Ctrl+PgUp / PgDn)'],
   ['Alt+1 … Alt+9', 'Jump to tab N'],
   ['Alt+Shift+↑ / ↓', 'Move tab up / down'],
   ['Alt+R', 'Rename tab'],
   ['Alt+W', 'Close tab'],
-  ['Alt+B', 'Show / hide sidebar'],
-  ['Alt+S', 'Split: two tabs side by side / stacked'],
-  ['Alt+O', 'Other pane of the split'],
+  ['Alt+B / Alt+E', 'Show / hide sidebar / file explorer'],
+  ['Alt+S', 'Split: add a pane (up to 4)'],
+  ['Alt+G', 'Split in a 2×2 grid'],
+  ['Alt+O / Alt+Z', 'Next pane / maximize pane'],
+  ['Drag a divider', 'Resize the panes'],
   ['Alt+Shift+T', 'Pick a color theme'],
   ['Shift+PgUp / PgDn', 'Scroll tab history'],
   ['Mouse wheel', 'Scroll history (or pass to the app)'],
   ['Shift+drag', 'Select text (native selection)'],
-  ['Click sidebar', 'Switch tab / collapse workspace'],
   ['F1', 'This help'],
   ['Alt+Q', 'Quit TG'],
 ];
@@ -374,7 +375,7 @@ class SplitDialog {
     for (const [d, label] of opts) {
       xx = c.text(xx, y + 2, ' ' + label + ' ', d === this.dir ? S.optSel : S.opt) + 1;
     }
-    c.text(lx, y + 4, truncate('Open next to ' + this.target + ':', w - 6), S.label);
+    c.text(lx, y + 4, truncate(this.target, w - 6), S.label);
     // list (scrolls to keep the selection visible)
     if (this.sel < this.offset) this.offset = this.sel;
     if (this.sel >= this.offset + rows) this.offset = this.sel - rows + 1;
@@ -398,4 +399,64 @@ class SplitDialog {
   }
 }
 
-module.exports = { NewTabDialog, PromptDialog, ConfirmDialog, HelpDialog, ThemeDialog, SplitDialog };
+// ------------------------------------------------------------------ command palette
+/** Items whose label or detail contains every word of the query; label prefix matches first. */
+function filterItems(items, query) {
+  const q = query.trim().toLowerCase();
+  if (!q) return items;
+  const words = q.split(/\s+/);
+  const found = items.filter((it) => {
+    const s = (it.label + ' ' + (it.detail || '')).toLowerCase();
+    return words.every((w) => s.includes(w));
+  });
+  const starts = (it) => it.label.toLowerCase().startsWith(q);
+  return [...found.filter(starts), ...found.filter((it) => !starts(it))];
+}
+
+/** Searchable list at the top of the window. items: [{ label, detail?, icon, color, ... }] */
+class PaletteDialog {
+  constructor({ items, onSubmit, onCancel }) {
+    this.items = items;
+    this.field = new TextField('', 'Type a command or tab name');
+    this.sel = 0;
+    this.offset = 0;
+    this.onSubmit = onSubmit;
+    this.onCancel = onCancel;
+  }
+  key(tok) {
+    const n = tok.name;
+    const list = filterItems(this.items, this.field.value);
+    if (n === 'escape') { this.onCancel(); return; }
+    if (n === 'enter') { if (list[this.sel]) this.onSubmit(list[this.sel]); return; }
+    const dir = n === 'up' || n === 'shift+tab' ? -1 : n === 'down' || n === 'tab' ? 1 : 0;
+    if (dir) { if (list.length) this.sel = (this.sel + dir + list.length) % list.length; return; }
+    if (this.field.key(tok)) this.sel = 0;
+  }
+  draw(c) {
+    const list = filterItems(this.items, this.field.value);
+    const w = Math.min(72, c.w - 2);
+    // the height doesn't depend on the matches, so the box stays still while typing
+    const rows = Math.max(1, Math.min(this.items.length, 14, c.h - 8));
+    const { x, y } = box(c, w, rows + 5, 'Command palette', 1);
+    const cur = this.field.draw(c, x + 2, y + 1, w - 4, true);
+    if (this.sel < this.offset) this.offset = this.sel;
+    if (this.sel >= this.offset + rows) this.offset = this.sel - rows + 1;
+    if (!list.length) c.text(x + 3, y + 3, 'No matches', S.hint);
+    list.slice(this.offset, this.offset + rows).forEach((it, i) => {
+      const yy = y + 3 + i;
+      const on = i + this.offset === this.sel;
+      if (on) c.fill(x + 1, yy, w - 2, 1, S.optSel);
+      let ix = c.text(x + 3, yy, it.icon + ' ', sty({ bg: on ? T.dialogSel : T.dialogBg, fg: it.color, bold: true }));
+      const detail = truncate(it.detail || '', 20);
+      const dx = x + w - 3 - strWidth(detail);
+      ix = c.text(ix, yy, truncate(it.label, dx - ix - 1), on ? S.optSel : S.bg);
+      c.text(dx, yy, detail, on ? S.optSel : S.hint);
+    });
+    c.text(x + 2, y + rows + 4, ` ${list.length ? this.sel + 1 : 0}/${list.length} `, S.hint);
+    return cur;
+  }
+}
+
+module.exports = {
+  NewTabDialog, PromptDialog, ConfirmDialog, HelpDialog, ThemeDialog, SplitDialog, PaletteDialog, filterItems,
+};

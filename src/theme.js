@@ -53,7 +53,7 @@ function make(p) {
 const THEMES = [
   make({
     name: 'tg', label: 'TG (default)',
-    bg: '#111117', activeBg: '#1d1d2a', fg: '#a9a9bc', dim: '#55556a', bright: '#ffffff',
+    bg: '#111117', activeBg: '#1d1d2a', fg: '#b4b4c6', dim: '#6c6c84', bright: '#ffffff',
     accent: '#d97757', badgeFg: '#1a1110',
     green: '#7fd88f', yellow: '#e5c07b', red: '#e06c75', blue: '#61afef', purple: '#c678dd', cyan: '#56b6c2', orange: '#f0a35e',
     bannerBg: '#5c2b30', dialogBg: '#16161f', border: '#33334a', sel: '#2c2c44', inputBg: '#262636',

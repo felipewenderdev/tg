@@ -9,8 +9,11 @@ whichever AI you like (`claude`, `codex`, `gemini`, `copilot`…) and TG works o
 what is running in each tab:
 
 - **Workspaces**: the sidebar is a tree of project folders, with the agents working in each one underneath. Collapse a workspace with a click.
-- **Split view**: two tabs at once, side by side or stacked (two Claudes, or Claude + Git Bash…). `Alt+S` picks a new shell or an open tab; the sidebar shows the split and marks its panes with ◧ ◨ (or ⬒ ⬓).
-- **Numbered tab strip** with the tabs of the current workspace, and a header showing the workspace, agent, model and status.
+- **Split view**: up to 4 tabs at once, in any arrangement (four Claudes in a 2×2 grid, or Claude + Codex + Git Bash…). `Alt+S` adds a pane, `Alt+G` makes the grid, and you resize panes by dragging the dividers. The marks ① to ④ show which tab is in which pane.
+- **IDE layout**: activity bar, sidebar, closable editor-style tabs, a header on each pane, and a status bar with the git branch, agents working or waiting, and cost.
+- **Explorer**: the files of the current workspace (`Alt+E`). Click a file to type its path at the prompt of the active tab.
+- **Command palette**: `Alt+Shift+P` searches every command and open tab.
+- **Numbered tab strip** with the tabs of the current workspace, and pane headers showing the agent, status, model and folder.
 - **Tab cards**: every tab is a small rounded card with the agent's logo, its name and model, a × to close it, and where it runs: `my-project` at the workspace root, `my-project/`**`src/api`** in a subfolder. The active card is highlighted, the others stay quiet.
 - **Real agent logos**: the Claude Code crab, Codex, Gemini, Copilot, Cursor, OpenCode, Qwen, Amp, Grok, Antigravity and Goose, drawn as images in Windows Terminal 1.22+ (Sixel graphics). Other terminals get Unicode icons instead (✻ Claude Code, ⬡ Codex, ✦ Gemini…). Plain shells get their own icon.
 - **Model and effort** of each agent (for example *Opus 5.5* and *high*, or *gpt-5-codex*).
@@ -67,9 +70,14 @@ tg --help
 | `Alt+Shift+↑/↓` | Move tab |
 | `Alt+R` | Rename tab |
 | `Alt+W` | Close tab |
-| `Alt+S` | Split: open a new shell or another tab next to this one (←→ side by side / stacked, or unsplit) |
-| `Alt+O` | Focus the other pane of the split (or click it) |
+| `Alt+Shift+P` | Command palette: search commands and tabs |
+| `Alt+S` | Split: add a pane with a new shell or an open tab (←→ side by side / stacked), pick a layout, or unsplit |
+| `Alt+G` | Split in a 2×2 grid (uses the open tabs of the workspace, then new shells) |
+| `Alt+O` | Focus the next pane (or click it) |
+| `Alt+Z` | Maximize the focused pane / show all panes |
+| Drag a divider | Resize the panes (stacked panes: drag the lower header) |
 | `Alt+B` | Toggle sidebar |
+| `Alt+E` | Switch the sidebar between Explorer and Workspaces |
 | `Alt+Shift+T` | Pick a color theme (live preview) |
 | `Shift+PgUp/PgDn`, mouse wheel | Scrollback |
 | `Shift+drag` | Native text selection (Windows Terminal) |
@@ -92,7 +100,7 @@ Want another agent? Add an entry to [`src/agents.js`](src/agents.js). It's one o
 
 ## Cost estimate
 
-For Claude Code, TG adds up the `usage` of every response in the session transcript (subagents included) and prices it at Anthropic's API list prices, including cache reads, 5-minute and 1-hour cache writes, and fast mode. On a Pro or Max subscription you don't pay per token, so read it as *what this would cost on the API*. It shows in the header (`~$0.42 · 45k ctx · 1.2M tok`), on each tab's card, and as a total at the top of the sidebar.
+For Claude Code, TG adds up the `usage` of every response in the session transcript (subagents included) and prices it at Anthropic's API list prices, including cache reads, 5-minute and 1-hour cache writes, and fast mode. On a Pro or Max subscription you don't pay per token, so read it as *what this would cost on the API*. It shows in the header (`~$0.42 · 45k ctx · 1.2M tok`), on each tab's card, and as a total in the sidebar and the status bar.
 
 ## Config
 
@@ -128,6 +136,8 @@ node test/e2e.js -s cmd  # runs TG inside a pseudo-terminal and prints screen sn
 | File | Role |
 | --- | --- |
 | `src/app.js` | layout, shortcuts, mouse, polling |
+| `src/split.js` | split layout: tree of up to 4 panes |
+| `src/files.js` | Explorer file tree, git branch |
 | `src/tab.js` | one tab = ConPTY (`@lydell/node-pty`) + headless xterm emulator |
 | `src/agents.js` | known agents: icons, colors, matching |
 | `src/procs.js` | background process watcher |
@@ -139,7 +149,7 @@ node test/e2e.js -s cmd  # runs TG inside a pseudo-terminal and prints screen sn
 | `src/sixel.js` | agent logos: PNG decoding and Sixel images |
 | `assets/icons/` | agent logos ([LobeHub Icons](https://github.com/lobehub/lobe-icons), MIT) |
 | `src/input.js` | keyboard / mouse / paste parser |
-| `src/dialogs.js` | new tab, rename, confirm, help, theme picker |
+| `src/dialogs.js` | new workspace, split, command palette, rename, confirm, help, theme picker |
 
 ## License
 

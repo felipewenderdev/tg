@@ -56,6 +56,14 @@ class Canvas {
     }
   }
 
+  /** Drawing functions with x relative to column `ox`, cut at `w` columns. */
+  view(ox, w) {
+    return {
+      text: (x, y, str, style, maxW = Infinity) => this.text(ox + x, y, str, style, Math.min(maxW, w - x)) - ox,
+      fill: (x, y, fw, h, style, ch) => this.fill(ox + x, y, Math.min(fw, w - x), h, style, ch),
+    };
+  }
+
   /** Serialize one row into a string with SGR sequences. */
   row(y) {
     let out = '';
